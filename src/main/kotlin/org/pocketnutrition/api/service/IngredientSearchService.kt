@@ -319,7 +319,8 @@ class IngredientSearchService(
         return response.hits().hits().mapNotNull { it.source() }
     }
 
-    private fun toSuggestion(doc: SearchDoc, lang: String?): IngredientSuggestion? {
+    /** Maps one index document to a suggestion; shared with [BarcodeService] so a scan reads like a search hit. */
+    internal fun toSuggestion(doc: SearchDoc, lang: String?): IngredientSuggestion? {
         val id = doc.productId ?: return null
         val preferred = doc.labels.pickPreferred(lang)
         return IngredientSuggestion(

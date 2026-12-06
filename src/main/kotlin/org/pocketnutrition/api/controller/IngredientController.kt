@@ -2,15 +2,13 @@ package org.pocketnutrition.api.controller
 
 import org.pocketnutrition.api.dto.FoodItemRequest
 import org.pocketnutrition.api.dto.IngredientDetailResponse
-import org.pocketnutrition.api.dto.IngredientSuggestion
 import org.pocketnutrition.api.dto.IngredientSuggestionWithNutrition
-import org.pocketnutrition.api.dto.NutritionalProfileResponse
-import org.pocketnutrition.api.dto.RecipeComponentResponse
 import org.pocketnutrition.api.service.BarcodeService
 import org.pocketnutrition.api.service.DensityLookupService
 import org.pocketnutrition.api.service.IngredientSearchService
 import org.pocketnutrition.api.service.NutritionService
 import org.pocketnutrition.api.service.ResolvedFoodItem
+import org.pocketnutrition.api.service.toResponse
 import io.swagger.v3.oas.annotations.Operation
 import io.swagger.v3.oas.annotations.Parameter
 import io.swagger.v3.oas.annotations.responses.ApiResponse
@@ -22,22 +20,6 @@ import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
-
-/**
- * Portion and state defaults applied when the knowledge base has no value for a suggestion.
- *
- * These belong to the server on purpose: they are the same answer for every client, and duplicating
- * them per platform is how the sandbox ended up with two regex tables mapping food labels to weights.
- * `DEFAULT_SERVING_G` matches the value BarcodeService already returns and the "100 g default" the
- * published contract has always documented for `servingG`.
- */
-private const val DEFAULT_SERVING_G = 100.0
-
-/** No cooking transform assumed — the neutral answer when knowledge has no eating state. */
-private const val DEFAULT_TYPICAL_STATE = "raw"
-
-/** Portion read as an as-served weight, so a client does not apply the yield factor to it. */
-private const val DEFAULT_PORTION_MEASURED_STATE = "cooked"
 
 @Tag(name = "Ingredients", description = "Ingredient search and barcode lookup")
 @RestController
@@ -104,52 +86,13 @@ class IngredientController(
             val nutritionById = enrichable.mapIndexed { i, s -> s.ingredientId to nutritionResults.getOrNull(i) }.toMap()
             return ResponseEntity.ok()
                 .header("X-Segment-Count", termCount.toString())
-                .body(suggestions.map { toResponse(it, nutritionById[it.ingredientId]) })
+                .body(suggestions.map { it.toResponse(nutritionById[it.ingredientId]) })
         }
 
         return ResponseEntity.ok()
             .header("X-Segment-Count", termCount.toString())
-            .body(suggestions.map { toResponse(it, null) })
+            .body(suggestions.map { it.toResponse(null) })
     }
-
-    private fun toResponse(
-        suggestion: IngredientSuggestion,
-        nutrition: NutritionalProfileResponse?,
-    ): IngredientSuggestionWithNutrition =
-        IngredientSuggestionWithNutrition(
-            ingredientId = suggestion.ingredientId,
-            label = suggestion.label,
-            lang = suggestion.lang,
-            // Defaults live here, not in the clients. Open Food Facts documents carry no knowledge
-            // metadata at all — index_search._build_off_document hardcodes typical_state to null and
-            // derives portion_g from the package quantity — so without these fallbacks every client
-            // has to invent a portion weight and an eating state from the product label. The sandbox
-            // used to do exactly that with two regex tables, which is what this replaces. The real
-            // fix is upstream (populate knowledge source_mappings/off/ so an OFF barcode inherits its
-            // canonical ingredient's metadata); until then the server answers, once, for everyone.
-            servingG = suggestion.portionG ?: DEFAULT_SERVING_G,
-            nutrition = nutrition,
-            servingUnits = suggestion.servingUnits,
-            displayUnit = suggestion.displayUnit,
-            typicalState = suggestion.typicalState ?: DEFAULT_TYPICAL_STATE,
-            portionMeasuredState = suggestion.portionMeasuredState ?: DEFAULT_PORTION_MEASURED_STATE,
-            canEatRaw = suggestion.canEatRaw,
-            canEatCooked = suggestion.canEatCooked,
-            yieldFactors = suggestion.yieldFactors,
-            productType = suggestion.productType,
-            imageUrl = suggestion.imageUrl,
-            brand = suggestion.brand,
-            foodGroup = suggestion.foodGroup,
-            servingMode = suggestion.servingMode,
-            unitLabels = suggestion.unitLabels,
-            recipeComponents = suggestion.recipeComponents?.map { c ->
-                RecipeComponentResponse(
-                    weightG = c.weightG,
-                    cookingMethod = c.cookingMethod,
-                    ingredient = toResponse(c.ingredient, null),
-                )
-            },
-        )
 
     @Operation(
         summary = "Get full reference detail for one ingredient",

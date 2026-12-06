@@ -10,7 +10,12 @@ data class IngredientSuggestionWithNutrition(
     val label: String,
     @Schema(description = "BCP-47 language code of the label (fr, en) or 'und' if undetermined", example = "fr")
     val lang: String,
-    @Schema(description = "Typical serving size in grams (100 g default)", example = "100.0")
+    @Schema(
+        description = "One serving (\"1 Part\") in the display unit: the manufacturer's serving (the "
+            + "'serving' unit) when there is one, otherwise the knowledge or pack-derived portion, "
+            + "otherwise 100 g. Never 0. A client uses it as is.",
+        example = "100.0",
+    )
     val servingG: Double?,
     @Schema(description = "Nutritional profile for the requested quantity/cooking context; null when not requested")
     val nutrition: NutritionalProfileResponse?,

@@ -216,6 +216,6 @@ class OpenApiSnapshotTest {
          * `src/main/resources/application.properties` and `src/test/resources/application.properties`
          * — three places in total.
          */
-        const val EXPECTED_CONTRACT_VERSION = "2.5.1"
+        const val EXPECTED_CONTRACT_VERSION = "2.6.0"
     }
 }
