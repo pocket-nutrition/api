@@ -34,7 +34,7 @@ class BarcodeServiceTest {
         doReturn(doc).`when`(searchService).lookupDocument("off:$barcode")
     }
 
-    /** The Open Food Facts document behind Ristorante pizza, as index_search writes it (website#213). */
+    /** The Open Food Facts document behind Ristorante pizza, as index_search writes it. */
     private val ristorante = SearchDoc(
         productId = "off:4001724027430",
         productType = "off_product",
@@ -78,7 +78,7 @@ class BarcodeServiceTest {
 
         val result = assertNotNull(service.findByBarcode("4001724027430", "fr"))
 
-        // website#164: with these null, both apps fell back to "Grillé (pesé cuit)".
+        // With these null, both apps fell back to "Grillé (pesé cuit)".
         assertEquals("raw", result.typicalState)
         assertEquals("cooked", result.portionMeasuredState)
     }
@@ -142,7 +142,7 @@ class BarcodeServiceTest {
 
     @Test
     fun `the manufacturer's serving is the product's servingG, and the pack stays a unit`() {
-        // Synthetic: no indexed product carries serving_size_g today (website#220). Half a pizza.
+        // Synthetic: no indexed product carries serving_size_g today. Half a pizza.
         stubDocument("4001724027430", ristorante.copy(servingSizeG = 177.5))
 
         val result = assertNotNull(service.findByBarcode("4001724027430", "fr"))
@@ -174,7 +174,7 @@ class BarcodeServiceTest {
 
     @Test
     fun `a 0 g indexed portion counts as missing, so servingG is never 0`() {
-        // Coca-Cola Original Taste as indexed today (website#214): portion_g and package_size_g 0.
+        // Coca-Cola Original Taste as indexed today: portion_g and package_size_g 0.
         val zero = SearchDoc(
             productId = "off:5449000000996",
             productType = "off_product",

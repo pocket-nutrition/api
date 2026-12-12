@@ -1,14 +1,14 @@
 # Pocket Nutrition API
 
-Spring Boot 4 / Kotlin REST API for **Pocket Nutrition** (also available on GitHub: [github.com/pocket-nutrition](https://github.com/pocket-nutrition)). Receives `POST /nutrition`, resolves ingredient names to canonical slugs via Elasticsearch, checks a nutrition cache, and calls `pocket-nutrition-ml` on cache miss.
+Spring Boot 4 / Kotlin REST API for **Pocket Nutrition** (also available on GitHub: [github.com/pocket-nutrition](https://github.com/pocket-nutrition)). Receives `POST /nutrition`, resolves ingredient names to canonical slugs via Elasticsearch, checks a nutrition cache, and calls `ml` on cache miss.
 
 ## Prerequisites
 
 - JDK 21
 - No local Maven install needed — this repo includes the Maven Wrapper (`./mvnw`), which downloads
   the correct Maven version on first use.
-- For the app to fully start: Elasticsearch, PostgreSQL, and a reachable `pocket-nutrition-ml`
-  instance. The test suite does **not** need any of these — external dependencies are mocked.
+- For the app to fully start: Elasticsearch, PostgreSQL, and a reachable `ml` instance.
+  The test suite does **not** need any of these — external dependencies are mocked.
 
 ## Quick start
 
@@ -20,7 +20,7 @@ cp .env.example .env      # then edit .env with your local values
 set -a && source .env && set +a && ./mvnw spring-boot:run   # local dev on :8080
 ```
 
-Requires Elasticsearch at `SPRING_ELASTICSEARCH_URIS` and `pocket-nutrition-ml` at `ML_SERVICE_URL`.
+Requires Elasticsearch at `SPRING_ELASTICSEARCH_URIS` and `ml` at `ML_SERVICE_URL`.
 Spring Boot does not read `.env` files automatically — the snippet above exports its values into the
 shell before starting the app. In Docker/Kubernetes, pass them as real environment variables instead.
 
@@ -107,7 +107,7 @@ POST /nutrition { name: "chicken breast", cookingMethod: "grilled" }
   │    Miss → continue
   │
   └─ HttpMlClientService
-       POST pocket-nutrition-ml/predict { ingredient_id: "poulet_filet", weight_g: 150 }
+       POST ml/predict { ingredient_id: "poulet_filet", weight_g: 150 }
        → store in cache, return result (source: "ml")
 ```
 
@@ -116,7 +116,7 @@ POST /nutrition { name: "chicken breast", cookingMethod: "grilled" }
 | Property | Env var override | Default |
 |----------|-----------------|---------|
 | `spring.elasticsearch.uris` | `SPRING_ELASTICSEARCH_URIS` | `http://elasticsearch:9200` |
-| `ml.service.url` | `ML_SERVICE_URL` | `http://pocket-nutrition-ml:8000` |
+| `ml.service.url` | `ML_SERVICE_URL` | `http://ml:8000` |
 
 ## Package layout
 
@@ -132,7 +132,7 @@ org.pocketnutrition.api/
     IngredientResolutionService   # ES fuzzy lookup on ingredient_search index
     ResolvedFoodItem              # (request, ingredientId) pair
     ElasticsearchCacheService     # cache keyed by ingredientId::cookingMethod
-    HttpMlClientService           # REST client → pocket-nutrition-ml
+    HttpMlClientService           # REST client → ml
     Slugify.kt                    # ASCII slug (mirrors pipeline/utils.py:slugify)
   config/              # MlClientConfig (RestClient bean)
 ```

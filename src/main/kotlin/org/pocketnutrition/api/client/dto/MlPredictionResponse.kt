@@ -1,7 +1,7 @@
 package org.pocketnutrition.api.client.dto
 
 /**
- * Response DTO received from pocket-nutrition-ml POST /predict.
+ * Response DTO received from ml POST /predict.
  * snake_case field names match the Python FastAPI schema directly.
  */
 data class MlPredictionResponse(

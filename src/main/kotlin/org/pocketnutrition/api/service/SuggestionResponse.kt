@@ -22,12 +22,12 @@ private const val DEFAULT_TYPICAL_STATE = "raw"
 private const val DEFAULT_PORTION_MEASURED_STATE = "cooked"
 
 /**
- * What one serving ("1 Part") weighs, in the suggestion's display unit (website#215).
+ * What one serving ("1 Part") weighs, in the suggestion's display unit.
  *
  * In order: the manufacturer's serving when the product declares one (the `serving` unit, its
  * `volumeMl` for a food shown in millilitres), then the knowledge or pack-derived `portionG`, then
  * the documented default. A non-positive `portionG` counts as missing: some Open Food Facts
- * documents carry a 0 g portion (website#214), and a 0 g serving would add nothing in a client.
+ * documents carry a 0 g portion, and a 0 g serving would add nothing in a client.
  */
 private fun IngredientSuggestion.oneServing(): Double {
     val serving = servingUnits.firstOrNull { it.unit == "serving" }

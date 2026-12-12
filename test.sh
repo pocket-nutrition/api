@@ -88,7 +88,7 @@ assert_field() {
 
 # ── report header ────────────────────────────────────────────────────────────
 
-line "# Test report — pocket-nutrition-api"
+line "# Test report — api"
 line ""
 line "> Generated: $(ts)"
 line "> Base URL: \`$BASE_URL\`"

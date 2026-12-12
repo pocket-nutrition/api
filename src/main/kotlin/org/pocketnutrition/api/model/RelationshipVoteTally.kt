@@ -11,7 +11,7 @@ import java.time.Instant
 /**
  * Public confidence tally on one curated cooking relationship (upvote/downvote).
  *
- * Side-channel, like FeedbackReport and MappingVoteTally: written only by pocket-nutrition-api, never
+ * Side-channel, like FeedbackReport and MappingVoteTally: written only by api, never
  * mirrored to Redis, knowledge YAML files, or the raw source tables. Keyed by (ingredientId,
  * cookingMethod) — deliberately scoped to the curated relationship (yieldFactor/confidence,
  * sourced from pocket-nutrition-knowledge) rather than the v2_training_pairs row it may join to,

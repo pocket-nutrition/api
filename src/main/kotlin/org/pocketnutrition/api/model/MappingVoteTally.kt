@@ -11,7 +11,7 @@ import java.time.Instant
 /**
  * Public confidence tally on one ingredient↔source mapping association (upvote/downvote).
  *
- * Side-channel, like FeedbackReport: written only by pocket-nutrition-api, never mirrored to
+ * Side-channel, like FeedbackReport: written only by api, never mirrored to
  * Redis, knowledge YAML files, or the raw source tables. Keyed by (source, sourceId, cookingMethod).
  */
 @Entity

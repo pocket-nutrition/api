@@ -57,7 +57,7 @@ data class IngredientSuggestionWithNutrition(
     val brand: String? = null,
     @Schema(
         description = "Knowledge-base food group, a 21-value closed vocabulary (see "
-            + "pocket-nutrition-knowledge/schemas/ingredient.schema.json). Lets a client show a "
+            + "pocket-nutrition/knowledge/schemas/ingredient.schema.json). Lets a client show a "
             + "category icon for a curated ingredient, which has no photo. Always 'other' for OFF "
             + "products and recipes, so it distinguishes curated entries from each other, not from "
             + "products — use `productType` for that.",

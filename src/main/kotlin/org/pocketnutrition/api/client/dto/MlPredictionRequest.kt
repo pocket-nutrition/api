@@ -1,7 +1,7 @@
 package org.pocketnutrition.api.client.dto
 
 /**
- * Request DTO sent to pocket-nutrition-ml POST /predict.
+ * Request DTO sent to ml POST /predict.
  * Represents a single meal: one cooking context + one or more raw ingredients.
  * snake_case field names match the Python FastAPI schema directly.
  */

@@ -6,7 +6,7 @@ private val NON_ASCII = Regex("[^\\p{ASCII}]")
 private val NON_WORD = Regex("[^\\w]+")
 
 /**
- * Convert a food name to the same ASCII slug used as ingredient_id by pocket-nutrition-ingest.
+ * Convert a food name to the same ASCII slug used as ingredient_id by ingest.
  *
  * Must produce identical output to pipeline/utils.py:slugify() for the same inputs.
  */
