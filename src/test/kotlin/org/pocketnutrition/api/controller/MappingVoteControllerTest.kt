@@ -1,9 +1,13 @@
 package org.pocketnutrition.api.controller
 
 import org.pocketnutrition.api.dto.MappingVoteTallyResponse
+import org.pocketnutrition.api.service.ContributionRefusedException
+import org.pocketnutrition.api.service.ContributorService
 import org.pocketnutrition.api.service.MappingVoteService
 import org.junit.jupiter.api.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest
@@ -22,9 +26,12 @@ class MappingVoteControllerTest {
     @MockitoBean
     private lateinit var mappingVoteService: MappingVoteService
 
+    @MockitoBean
+    private lateinit var contributorService: ContributorService
+
     @Test
     fun `POST vote returns 201 with the updated tally`() {
-        whenever(mappingVoteService.vote(any())).thenReturn(MappingVoteTallyResponse(upvotes = 1, downvotes = 0))
+        whenever(mappingVoteService.vote(any(), anyOrNull())).thenReturn(MappingVoteTallyResponse(upvotes = 1, downvotes = 0))
         mockMvc.post("/mappings/vote") {
             contentType = MediaType.APPLICATION_JSON
             content = """{"source":"ciqual","sourceId":"9102","cookingMethod":"raw","direction":"up"}"""
@@ -107,5 +114,19 @@ class MappingVoteControllerTest {
         }.andExpect {
             status { isBadRequest() }
         }
+    }
+
+    @Test
+    fun `POST vote without an account is refused and nothing is counted`() {
+        whenever(contributorService.forVote(anyOrNull(), anyOrNull()))
+            .thenThrow(ContributionRefusedException.accountRequired())
+        mockMvc.post("/mappings/vote") {
+            contentType = MediaType.APPLICATION_JSON
+            content = """{"source":"ciqual","sourceId":"9102","cookingMethod":"raw","direction":"up"}"""
+        }.andExpect {
+            status { isUnauthorized() }
+            jsonPath("$.error") { value("account_required") }
+        }
+        verifyNoInteractions(mappingVoteService)
     }
 }

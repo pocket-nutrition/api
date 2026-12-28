@@ -2,7 +2,7 @@ package org.pocketnutrition.api.dto
 
 import io.swagger.v3.oas.annotations.media.Schema
 
-@Schema(description = "An anonymous confidence vote on one curated cooking relationship")
+@Schema(description = "A confidence vote on one curated cooking relationship")
 data class RelationshipVoteRequest(
     @Schema(description = "Canonical ingredient id", example = "chicken_breast")
     val ingredientId: String,

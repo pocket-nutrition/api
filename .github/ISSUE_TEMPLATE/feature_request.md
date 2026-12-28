@@ -22,7 +22,7 @@ A clear and concise description of what you'd like to see happen.
 
 If you checked one of the "Yes" boxes, note that any change to `POST /nutrition`,
 `GET /ingredients/search`, or `POST /feedback` request/response shapes must follow the append-only
-compatibility rules in [CLAUDE.md](../../CLAUDE.md#api-contract--read-this-before-changing-any-dtos)
+compatibility rules in [AGENTS.md](../../AGENTS.md#api-contract--read-this-before-changing-any-dtos)
 (mobile clients pin a committed OpenAPI snapshot and cannot be updated in lockstep with the server).
 
 ## Alternatives considered

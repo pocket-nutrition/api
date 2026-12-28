@@ -8,6 +8,7 @@ import co.elastic.clients.elasticsearch.core.search.HitsMetadata
 import co.elastic.clients.util.ObjectBuilder
 import org.pocketnutrition.api.dto.IngredientSuggestion
 import org.pocketnutrition.api.dto.LocalizedText
+import org.pocketnutrition.api.dto.ReferenceNutritionResponse
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
@@ -20,6 +21,8 @@ import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.eq
 import java.util.function.Function
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -38,6 +41,11 @@ class IngredientSearchServiceTest {
 
     private fun suggestion(id: String, label: String = id.replace("_", " ")) =
         IngredientSuggestion(ingredientId = id, label = label, lang = "fr")
+
+    /** The catalogue names the segmentation finds among the phrases it asks about. */
+    private fun stubCatalogue(vararg names: String) {
+        doReturn(names.toSet()).`when`(service).catalogueNames(any())
+    }
 
     private fun stubSearchSingle(vararg cases: Pair<String, List<IngredientSuggestion>>) {
         for ((q, results) in cases) {
@@ -124,12 +132,98 @@ class IngredientSearchServiceTest {
             "raisin" to listOf(suggestion("raisin")),
             "pomme"  to listOf(suggestion("pomme")),
         )
+        stubCatalogue("raisin", "pomme")
 
         val result = service.search("raisin, pomme", "fr", 10)
 
         assertEquals(2, result.termCount)
         assertEquals("raisin", result.results[0].ingredientId)
         assertEquals("pomme", result.results[1].ingredientId)
+    }
+
+    // --- Several foods in one query -----------------------------------
+
+    @Test
+    fun `each catalogue name of a query gets its own row, in any word order`() {
+        stubCatalogue("rice", "chicken", "broccoli")
+        doReturn(emptyList<IngredientSuggestion>()).`when`(service).searchSingle(any(), any(), any())
+        stubSearchSingle(
+            "rice" to listOf(suggestion("rice_white")),
+            "chicken" to listOf(suggestion("chicken")),
+            "broccoli" to listOf(suggestion("broccoli")),
+        )
+
+        for (query in listOf("rice chicken broccoli", "chicken broccoli rice", "broccoli rice chicken")) {
+            val result = service.search(query, "en", 10)
+
+            assertEquals(3, result.termCount, query)
+            assertEquals(setOf("rice_white", "chicken", "broccoli"), result.results.map { it.ingredientId }.toSet())
+        }
+    }
+
+    @Test
+    fun `a phrase that is one catalogue name is searched once`() {
+        stubCatalogue("yaourt", "yaourt grec")
+        stubSearchSingle("yaourt grec" to listOf(suggestion("greek_yogurt")))
+
+        val result = service.search("yaourt grec", "fr", 10)
+
+        assertEquals(1, result.termCount)
+        assertEquals(listOf("greek_yogurt"), result.results.map { it.ingredientId })
+        Mockito.verify(service, Mockito.times(1)).searchSingle(any(), any(), any())
+    }
+
+    @Test
+    fun `the longest catalogue name wins, compared without accents or case`() {
+        stubCatalogue("pomme", "pomme de terre", "pates")
+        doReturn(emptyList<IngredientSuggestion>()).`when`(service).searchSingle(any(), any(), any())
+
+        val result = service.search("Pomme de Terre pâtes", "fr", 10)
+
+        assertEquals(2, result.termCount)
+        Mockito.verify(service).searchSingle("Pomme de Terre", "fr", 10)
+        Mockito.verify(service).searchSingle("pâtes", "fr", 10)
+    }
+
+    @Test
+    fun `unknown words are searched but do not count as foods`() {
+        stubCatalogue("rice")
+        doReturn(emptyList<IngredientSuggestion>()).`when`(service).searchSingle(any(), any(), any())
+
+        val result = service.search("rice zzz", "en", 10)
+
+        assertEquals(1, result.termCount)
+        Mockito.verify(service).searchSingle("rice zzz", "en", 10)
+        Mockito.verify(service).searchSingle("rice", "en", 10)
+        Mockito.verify(service).searchSingle("zzz", "en", 10)
+    }
+
+    @Test
+    fun `one request asks the catalogue about every phrase, ingredients and recipes only`() {
+        stubIndexWith("""{"labels":[{"lang":"en","text":"Rice"},{"lang":"en","text":"white rice"}]}""")
+
+        val known = service.catalogueNames(setOf("chicken", "rice", "chicken rice"))
+
+        assertEquals(setOf("rice"), known)
+        val captor = argumentCaptor<Function<SearchRequest.Builder, ObjectBuilder<SearchRequest>>>()
+        Mockito.verify(esClient, Mockito.times(1)).search(captor.capture(), eq(SearchDoc::class.java))
+        val filters = captor.firstValue.apply(SearchRequest.Builder()).build().query()!!.bool().filter()
+        assertEquals(
+            listOf("ingredient", "recipe"),
+            filters.single { it.isTerms }.terms().terms().value().map { it.stringValue() },
+        )
+        assertEquals(
+            setOf("chicken", "rice", "chicken rice"),
+            filters.single { it.isNested }.nested().query().terms().terms().value().map { it.stringValue() }.toSet(),
+        )
+    }
+
+    @Test
+    fun `an unreachable index knows no name`() {
+        Mockito.doThrow(RuntimeException("down")).`when`(esClient)
+            .search(any<Function<SearchRequest.Builder, ObjectBuilder<SearchRequest>>>(), eq(SearchDoc::class.java))
+
+        assertEquals(emptySet(), service.catalogueNames(setOf("rice")))
     }
 
     @Test
@@ -222,6 +316,51 @@ class IngredientSearchServiceTest {
         assertEquals(1, bool.should().size)
         assertEquals("labels.lang", bool.should()[0].term().field())
         assertEquals("fr", bool.should()[0].term().value().stringValue())
+    }
+
+    @Test
+    fun `the exact and prefix clauses compare with the form ingest indexes`() {
+        // Ingest stores "pates" for "Pâtes", so the typed accents must go too.
+        listOf("Pâtes", "pates", " PÂTES ").forEach { typed ->
+            Mockito.reset(esClient)
+            val textual = captureRequest(typed, "fr").labelsBool().must()[0].bool().should()
+
+            assertEquals("pates", textual.single { it.isTerm }.term().value().stringValue())
+            assertEquals("pates", textual.single { it.isPrefix }.prefix().value())
+        }
+    }
+
+    @Test
+    fun `a query with no Latin letter has neither an exact nor a prefix clause`() {
+        // Its normalized form is empty, and an empty prefix matches every document.
+        val textual = captureRequest("葡萄", "fr").labelsBool().must()[0].bool().should()
+
+        assertEquals(2, textual.size)
+        assertTrue(textual.all { it.isMultiMatch })
+    }
+
+    @Test
+    fun `labels are searched with the analyzer of their own language`() {
+        // One analysed field per language, so a German name is read with German rules.
+        val textual = captureRequest("Äpfel", "de").labelsBool().must()[0].bool()
+
+        val fields = textual.should().filter { it.isMultiMatch }.map { it.multiMatch().fields() }
+
+        assertEquals(listOf(listOf("labels.analyzed.*"), listOf("labels.analyzed.*^2", "labels.normalized^3")), fields)
+    }
+
+    @Test
+    fun `an ingredient without energy is never offered`() {
+        // A curated ingredient whose rows give no energy stays in the index so that
+        // its name still resolves (to "unavailable"), but a search must not suggest it.
+        captureRequests("chlorella", "en").forEach { request ->
+            val excluded = request.query()!!.functionScore().query()!!.bool().mustNot().single().bool()
+
+            val type = excluded.filter().single().term()
+            assertEquals("product_type", type.field())
+            assertEquals("ingredient", type.value().stringValue())
+            assertEquals("energy_kcal", excluded.mustNot().single().exists().field())
+        }
     }
 
     @Test
@@ -325,6 +464,81 @@ class IngredientSearchServiceTest {
     // concepts, both derived from OFF fields the ingest pipeline parses independently.
 
     @Test
+    fun `volume units use the density of the state the portion is measured in`() {
+        val doc = SearchDoc(
+            servingUnitTypes = listOf("cup"),
+            servingUnitVolumesMl = mapOf("cup" to 240.0),
+            portionMeasuredState = "cooked",
+            states = mapOf(
+                "raw" to StateMetaDoc(densityGMl = 0.85),
+                "cooked" to StateMetaDoc(densityGMl = 0.7),
+            ),
+        )
+
+        val cup = service.computeServingUnits(doc).single { it.unit == "cup" }
+
+        assertEquals(Math.round(cup.volumeMl * 0.7 * 100.0) / 100.0, cup.grams)
+    }
+
+    @Test
+    fun `a handful of leaves is a 250 ml unit labelled in both languages`() {
+        val doc = SearchDoc(
+            servingUnitTypes = listOf("leaf_handful"),
+            servingUnitVolumesMl = mapOf("leaf_handful" to 250.0),
+            states = mapOf("raw" to StateMetaDoc(densityGMl = 0.12)),
+        )
+
+        val unit = service.computeServingUnits(doc).single { it.unit == "leaf_handful" }
+
+        assertEquals(250.0, unit.volumeMl)
+        assertEquals(30.0, unit.grams)
+        assertEquals(
+            listOf("poignée de feuilles", "handful of leaves"),
+            unit.labels.map { it.text },
+        )
+    }
+
+    @Test
+    fun `the volume of a unit is the one of the index, in the order of the ingredient's units`() {
+        val doc = SearchDoc(
+            servingUnitTypes = listOf("tablespoon", "cup"),
+            // Not the usual volumes: the answer must follow the index, not a constant.
+            servingUnitVolumesMl = mapOf("cup" to 250.0, "tablespoon" to 20.0),
+            densityGMl = 0.5,
+        )
+
+        val units = service.computeServingUnits(doc)
+
+        assertEquals(listOf("tablespoon", "cup"), units.map { it.unit })
+        assertEquals(listOf(20.0, 250.0), units.map { it.volumeMl })
+        assertEquals(listOf(10.0, 125.0), units.map { it.grams })
+    }
+
+    @Test
+    fun `a unit without a volume in the index is not offered`() {
+        val doc = SearchDoc(
+            servingUnitTypes = listOf("cup", "tablespoon"),
+            servingUnitVolumesMl = mapOf("cup" to 240.0),
+            densityGMl = 1.0,
+        )
+
+        assertEquals(listOf("cup"), service.computeServingUnits(doc).map { it.unit })
+        assertTrue(service.computeServingUnits(doc.copy(servingUnitVolumesMl = null)).isEmpty())
+    }
+
+    @Test
+    fun `no volume unit when the measured state has no density`() {
+        val doc = SearchDoc(
+            servingUnitTypes = listOf("cup"),
+            servingUnitVolumesMl = mapOf("cup" to 240.0),
+            portionMeasuredState = "cooked",
+            states = mapOf("raw" to StateMetaDoc(densityGMl = 0.85)),
+        )
+
+        assertTrue(service.computeServingUnits(doc).none { it.unit == "cup" })
+    }
+
+    @Test
     fun `a gram-quantified product gets a package unit — not gated on packageMl`() {
         // Regression: this used to be gated on packageSizeMl alone, so a solid product (the common
         // case — package_size_ml is null for every one of them) never got a package unit at all,
@@ -413,6 +627,22 @@ class IngredientSearchServiceTest {
     }
 
     @Test
+    fun `toDetail leaves plurals out, they are only there to be searched`() {
+        val doc = SearchDoc(
+            labels = listOf(
+                LabelDoc(lang = "de", text = "Apfel", kind = "name"),
+                LabelDoc(lang = "de", text = "Äpfel", kind = "plural"),
+                LabelDoc(lang = "de", text = "Tafelapfel", kind = "alias"),
+            ),
+        )
+
+        val detail = service.toDetail("apple", doc)
+
+        assertEquals(listOf(LocalizedText("de", "Apfel")), detail.names)
+        assertEquals(listOf(LocalizedText("de", "Tafelapfel")), detail.aliases)
+    }
+
+    @Test
     fun `toDetail falls back to the requested id when the document carries no product_id`() {
         val detail = service.toDetail("some_id", SearchDoc())
 
@@ -435,12 +665,25 @@ class IngredientSearchServiceTest {
     }
 
     @Test
-    fun `toDetail omits the reference nutrition profile when neither energy nor protein is known`() {
-        // Distinguishes "no nutrient data at all" (e.g. a recipe) from "this one field happens to be
-        // null" — a client should not render an empty nutrition block for the former.
-        val detail = service.toDetail("id", SearchDoc(fiberG = 2.0))
+    fun `toDetail carries the reference nutrition profile as soon as one of its values is known`() {
+        // The other values are null, which says "unknown", never 0.
+        val onlyOneKnown = mapOf(
+            SearchDoc(energyKcal = 2.0) to ReferenceNutritionResponse(energyKcal = 2.0),
+            SearchDoc(proteinG = 2.0) to ReferenceNutritionResponse(proteinG = 2.0),
+            SearchDoc(fatG = 2.0) to ReferenceNutritionResponse(fatG = 2.0),
+            SearchDoc(carbohydratesG = 2.0) to ReferenceNutritionResponse(carbohydratesG = 2.0),
+            SearchDoc(fiberG = 2.0) to ReferenceNutritionResponse(fiberG = 2.0),
+        )
 
-        assertNull(detail.referenceNutrition)
+        onlyOneKnown.forEach { (doc, expected) ->
+            assertEquals(expected, service.toDetail("id", doc).referenceNutrition)
+        }
+    }
+
+    @Test
+    fun `toDetail omits the reference nutrition profile when none of its values is known`() {
+        // "No nutrient data at all" (e.g. a recipe): a client should not render an empty block.
+        assertNull(service.toDetail("id", SearchDoc()).referenceNutrition)
     }
 
     @Test
@@ -452,6 +695,7 @@ class IngredientSearchServiceTest {
             canEatCooked = true,
             typicalState = "cooked",
             servingUnitTypes = listOf("tablespoon"),
+            servingUnitVolumesMl = mapOf("tablespoon" to 15.0),
             densityGMl = 1.0,
         )
 
@@ -463,5 +707,201 @@ class IngredientSearchServiceTest {
         assertEquals(true, detail.canEatCooked)
         assertEquals("cooked", detail.typicalState)
         assertTrue(detail.servingUnits.any { it.unit == "tablespoon" })
+    }
+
+    @Test
+    fun `the profile sent to ML names the food group as the index gives it, without a plant flag`() {
+        stubIndexWith("""{"product_id":"lentil","food_group":"legume","energy_kcal":350.0}""")
+
+        val sent = com.fasterxml.jackson.databind.ObjectMapper()
+            .convertValue(service.lookupProfile("lentil"), Map::class.java)
+
+        assertEquals("legume", sent["food_group"])
+        assertEquals(350.0, sent["energy_kcal"])
+        assertTrue(sent.keys.none { "plant" in it.toString() }, sent.keys.toString())
+    }
+
+    // --- Alcohol ---
+
+    @Test
+    fun `alcohol is read from the index, sent to ML in grams and shown in the search as a percentage`() {
+        val doc = stubIndexWith("""{"product_id":"beer","alcohol_g":3.9,"alcohol_vol_pct":5.03}""")
+
+        assertEquals(3.9, service.lookupProfile("beer")?.alcohol_g)
+        assertEquals(5.03, service.toSuggestion(doc, "en")?.toResponse(null)?.alcoholVolPct)
+    }
+
+    /** Makes the index answer every search with the one document [json] describes. */
+    private fun stubIndexWith(json: String): SearchDoc {
+        val doc = com.fasterxml.jackson.databind.ObjectMapper()
+            .readValue(json, SearchDoc::class.java)
+        val hit = Mockito.mock(co.elastic.clients.elasticsearch.core.search.Hit::class.java)
+        doReturn(doc).`when`(hit).source()
+        val hits = Mockito.mock(HitsMetadata::class.java)
+        doReturn(listOf(hit)).`when`(hits).hits()
+        val response = Mockito.mock(SearchResponse::class.java)
+        doReturn(hits).`when`(response).hits()
+        doReturn(response).`when`(esClient)
+            .search(any<Function<SearchRequest.Builder, ObjectBuilder<SearchRequest>>>(), eq(SearchDoc::class.java))
+        return doc
+    }
+
+    // ── Name fallback between languages ────────────────────────
+
+    private val frenchThenEnglish = listOf(LabelDoc("fr", "carotte", "name"), LabelDoc("en", "carrot", "name"))
+
+    @Test
+    fun `a food without a name in the requested language comes back in English`() {
+        val doc = SearchDoc(productId = "carrot", labels = frenchThenEnglish)
+
+        val suggestion = assertNotNull(service.toSuggestion(doc, "de"))
+
+        assertEquals("carrot", suggestion.label)
+        assertEquals("en", suggestion.lang)
+    }
+
+    @Test
+    fun `the requested language wins, then English, then French, then the first label`() {
+        val german = LabelDoc("de", "Karotte", "name")
+        assertEquals("Karotte", (frenchThenEnglish + german).pickPreferred("de")?.text)
+        assertEquals("carotte", frenchThenEnglish.pickPreferred("fr")?.text)
+        assertEquals("carotte", listOf(german, LabelDoc("fr", "carotte", "name")).pickPreferred("es")?.text)
+        assertEquals("Karotte", listOf(german, LabelDoc("it", "carota", "name")).pickPreferred("es")?.text)
+        assertEquals(null, emptyList<LabelDoc>().pickPreferred("de"))
+    }
+
+    @Test
+    fun `a call without a language keeps the French preference`() {
+        val englishFirst = frenchThenEnglish.reversed()
+        assertEquals("carotte", englishFirst.pickPreferred(null)?.text)
+        assertEquals("carotte", englishFirst.pickPreferred("")?.text)
+    }
+
+    // ── Exact match ────────────────────────────────────────────
+
+    private val rice = SearchDoc(
+        productId = "rice_white",
+        productType = "ingredient",
+        labels = listOf(
+            LabelDoc("fr", "riz blanc", "name"), LabelDoc("fr", "riz", "alias"),
+            LabelDoc("en", "white rice", "name"),
+        ),
+    )
+
+    @Test
+    fun `a name, a plural and an alias are exact, whatever the case and accents`() {
+        val apple = SearchDoc(
+            labels = listOf(LabelDoc("fr", "pomme", "name"), LabelDoc("fr", "pommes", "plural")),
+        )
+        with(service) {
+            assertTrue(rice.isNamed("riz", "fr"))
+            assertTrue(rice.isNamed(" Riz Blanc", "fr"))
+            assertTrue(apple.isNamed("Pommes", "fr"))
+            assertTrue(SearchDoc(labels = listOf(LabelDoc("fr", "pâtes", "name"))).isNamed("pates", "fr"))
+            assertFalse(rice.isNamed("riz basmati", "fr"))
+            assertFalse(rice.isNamed("ri", "fr"))
+            assertFalse(rice.isNamed("?", "fr"))
+        }
+    }
+
+    @Test
+    fun `another language's name is not exact when the food has names in the requested one`() {
+        val driedPlum = SearchDoc(
+            labels = listOf(LabelDoc("en", "prune", "name"), LabelDoc("fr", "pruneau", "name")),
+        )
+        with(service) {
+            assertFalse(driedPlum.isNamed("prune", "fr"))
+            assertTrue(driedPlum.isNamed("prune", "en"))
+            assertTrue(driedPlum.isNamed("prune", null))
+            // No German name at all: the fallback names count.
+            assertTrue(driedPlum.isNamed("prune", "de"))
+        }
+    }
+
+    @Test
+    fun `a search says for each result whether the query is its name`() {
+        stubIndexWith("""{"product_id":"rice_white","product_type":"ingredient",
+            "labels":[{"lang":"fr","text":"riz blanc","kind":"name"},{"lang":"fr","text":"riz","kind":"alias"}]}""")
+
+        assertEquals(true, service.searchSingle("riz", "fr", 5).first().toResponse(null).exactMatch)
+        assertEquals(false, service.searchSingle("riz com", "fr", 5).first().toResponse(null).exactMatch)
+    }
+
+    @Test
+    fun `one word of the query matching is not an exact match`() {
+        stubCatalogue("riz")
+        stubSearchSingle(
+            "riz basmati" to listOf(suggestion("rice_basmati").copy(exactMatch = true)),
+            "riz" to listOf(suggestion("rice_white").copy(exactMatch = true), suggestion("rice_basmati")),
+            "basmati" to listOf(suggestion("rice_basmati")),
+        )
+
+        val byId = service.search("riz basmati", "fr", 10).results.associate { it.ingredientId to it.exactMatch }
+
+        assertEquals(mapOf("rice_basmati" to true, "rice_white" to false), byId)
+    }
+
+    @Test
+    fun `foods listed with commas are not an exact match of the list`() {
+        stubCatalogue("riz", "tofu")
+        stubSearchSingle(
+            "riz" to listOf(suggestion("rice_white").copy(exactMatch = true)),
+            "tofu" to listOf(suggestion("tofu").copy(exactMatch = true)),
+        )
+
+        assertTrue(service.search("riz, tofu", "fr", 10).results.none { it.exactMatch == true })
+    }
+
+    // ── A food by its id, as the search gives it ───────────────
+
+    @Test
+    fun `the detail carries what a search result carries`() {
+        val doc = SearchDoc(
+            productId = "rice_white", productType = "ingredient", portionG = 225.0,
+            portionMeasuredState = "cooked", yieldFactors = mapOf("boiled" to 2.7), typicalState = "boiled",
+            servingMode = "item", unitLabels = listOf(LabelDoc("fr", "bol")), brand = "b", imageUrl = "u",
+        )
+
+        val detail = service.toDetail("rice_white", doc)
+        val searched = assertNotNull(service.toSuggestion(doc, "fr")).toResponse(null)
+
+        assertEquals(searched.servingG, detail.servingG)
+        assertEquals("cooked", detail.portionMeasuredState)
+        assertEquals(mapOf("boiled" to 2.7), detail.yieldFactors)
+        assertEquals("item", detail.servingMode)
+        assertEquals(listOf(LocalizedText("fr", "bol")), detail.unitLabels)
+        assertEquals("b", detail.brand)
+        assertEquals("ingredient", detail.productType)
+        assertEquals("u", detail.imageUrl)
+        assertNull(detail.recipeComponents)
+    }
+
+    @Test
+    fun `a product's detail has the search's portion defaults and leaves the older fields unknown`() {
+        val doc = SearchDoc(productId = "off:1", productType = "off_product", portionG = 0.0)
+
+        val detail = service.toDetail("off:1", doc)
+
+        assertEquals(100.0, detail.servingG)
+        assertEquals("cooked", detail.portionMeasuredState)
+        assertEquals(0.0, detail.referenceWeightG)
+        assertNull(detail.typicalState)
+    }
+
+    @Test
+    fun `a recipe's detail carries its components, named in the requested language`() {
+        val recipe = SearchDoc(
+            productId = "couscous", productType = "recipe",
+            components = listOf(RecipeComponentDoc("rice_white", 75.0, "boiled")),
+        )
+        doReturn(recipe).`when`(service).fetchDocument("couscous")
+        stubIndexWith("""{"product_id":"rice_white","product_type":"ingredient",
+            "labels":[{"lang":"fr","text":"riz blanc"},{"lang":"en","text":"white rice"}]}""")
+
+        val component = assertNotNull(service.detail("couscous", "en")?.recipeComponents).single()
+
+        assertEquals("white rice", component.ingredient.label)
+        assertEquals(75.0, component.weightG)
+        assertEquals("boiled", component.cookingMethod)
     }
 }

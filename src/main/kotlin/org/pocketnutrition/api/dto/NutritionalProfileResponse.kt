@@ -2,7 +2,8 @@ package org.pocketnutrition.api.dto
 
 import io.swagger.v3.oas.annotations.media.Schema
 
-@Schema(description = "Predicted nutritional profile for one food item (values per portion)")
+@Schema(description = "Predicted nutritional profile for one food item (values per portion). A nutrient is null " +
+    "when its value is unknown; 0 is always a real zero.")
 data class NutritionalProfileResponse(
     val name: String,
     @Schema(description = "Measured quantity") val quantity: Double,
@@ -12,10 +13,10 @@ data class NutritionalProfileResponse(
     val cookingMethod: String,
     @Schema(description = "Whether the quantity was measured before or after cooking",
             allowableValues = ["raw", "cooked"]) val measuredState: String,
-    @Schema(description = "Energy (kcal)") val energyKcal: Double,
-    @Schema(description = "Protein (g)") val proteinG: Double,
-    @Schema(description = "Total fat (g)") val fatG: Double,
-    @Schema(description = "Carbohydrates (g)") val carbohydratesG: Double,
+    @Schema(description = "Energy (kcal)", nullable = true) val energyKcal: Double?,
+    @Schema(description = "Protein (g)", nullable = true) val proteinG: Double?,
+    @Schema(description = "Total fat (g)", nullable = true) val fatG: Double?,
+    @Schema(description = "Carbohydrates (g)", nullable = true) val carbohydratesG: Double?,
     @Schema(description = "Dietary fibre (g)", nullable = true) val fiberG: Double?,
     @Schema(description = "Water (g)", nullable = true) val waterG: Double?,
     @Schema(description = "Sugars (g)", nullable = true) val sugarsG: Double?,
@@ -36,6 +37,16 @@ data class NutritionalProfileResponse(
     @Schema(description = "Vitamin B6 (mg)", nullable = true) val vitaminB6Mg: Double?,
     @Schema(description = "Vitamin B12 (µg)", nullable = true) val vitaminB12Ug: Double?,
     @Schema(description = "Niacin / Vitamin B3 (mg)", nullable = true) val niacinMg: Double?,
+    @Schema(description = "Alcohol, as ethanol (g). 0 when the sources publish 0, null when it is unknown.", nullable = true)
+    val alcoholG: Double? = null,
+    @Schema(
+        description = "Alcohol by volume (% vol), for display: as published for an Open Food Facts product, "
+            + "derived from the alcohol per 100 g and the density for a knowledge-base ingredient. Does not "
+            + "depend on the quantity or the cooking method. 0 when the sources publish 0, null when it is unknown.",
+        nullable = true,
+        example = "8.4",
+    )
+    val alcoholVolPct: Double? = null,
     @Schema(description = "Prediction confidence score (0.0–1.0)", example = "0.87") val confidence: Double,
     @Schema(description = "Origin of this result", allowableValues = ["cache", "ml", "off_direct", "unavailable"])
     val source: String,

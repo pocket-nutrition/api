@@ -1,15 +1,17 @@
 package org.pocketnutrition.api.controller
 
+import org.pocketnutrition.api.dto.FoodItemRequest
 import org.pocketnutrition.api.dto.IngredientDetailResponse
 import org.pocketnutrition.api.dto.IngredientSuggestion
 import org.pocketnutrition.api.dto.LocalizedText
+import org.pocketnutrition.api.dto.NutritionalProfileResponse
 import org.pocketnutrition.api.dto.ReferenceNutritionResponse
 import org.pocketnutrition.api.dto.RecipeComponent
 import org.pocketnutrition.api.service.BarcodeService
-import org.pocketnutrition.api.service.DensityLookupService
 import org.pocketnutrition.api.service.IngredientSearchService
 import org.pocketnutrition.api.service.NutritionService
 import org.junit.jupiter.api.Test
+import org.mockito.Mockito.verifyNoInteractions
 import org.mockito.Mockito.`when`
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest
@@ -31,9 +33,6 @@ class IngredientControllerTest {
 
     @MockitoBean
     private lateinit var barcodeService: BarcodeService
-
-    @MockitoBean
-    private lateinit var densityLookupService: DensityLookupService
 
     @Test
     fun `GET search returns suggestions`() {
@@ -221,7 +220,7 @@ class IngredientControllerTest {
         )
         `when`(ingredientSearchService.search("raclette", null, 10))
             .thenReturn(IngredientSearchService.SearchResult(1, listOf(recipe)))
-        `when`(nutritionService.getNutritionForResolved(emptyList())).thenReturn(emptyList())
+        `when`(nutritionService.getNutrition(emptyList())).thenReturn(emptyList())
 
         mockMvc.get("/ingredients/search") {
             param("q", "raclette")
@@ -232,6 +231,97 @@ class IngredientControllerTest {
             jsonPath("$[0].nutrition") { doesNotExist() }
             jsonPath("$[0].recipeComponents.length()") { value(1) }
         }
+    }
+
+    // --- The search weighs a quantity through POST /nutrition's own path ---
+
+    private fun profile(request: FoodItemRequest, energyKcal: Double?, source: String = "ml") = NutritionalProfileResponse(
+        name = request.name!!, quantity = request.quantity, unit = request.unit,
+        cookingMethod = request.cookingMethod, measuredState = request.measuredState,
+        energyKcal = energyKcal, proteinG = null, fatG = null, carbohydratesG = null,
+        fiberG = null, waterG = null, sugarsG = null, calciumMg = null, ironMg = null,
+        magnesiumMg = null, sodiumMg = null, vitaminCMg = null,
+        saturatedFatG = null, monounsaturatedFatG = null, polyunsaturatedFatG = null,
+        cholesterolMg = null, potassiumMg = null, phosphorusMg = null, zincMg = null,
+        vitaminAUg = null, vitaminDUg = null, vitaminB6Mg = null, vitaminB12Ug = null,
+        niacinMg = null, confidence = 0.9, source = source, available = energyKcal != null,
+    )
+
+    @Test
+    fun `GET search with items answers what POST nutrition answers for each suggestion`() {
+        val suggestions = listOf(
+            IngredientSuggestion("banana", "Banana", "en", productType = "ingredient"),
+            IngredientSuggestion("recipe:split", "Banana split", "en", productType = "recipe"),
+            IngredientSuggestion("off:1", "Banana bar", "en", productType = "off_product"),
+        )
+        val banana = FoodItemRequest("Banana", 2.0, "item", "raw", "raw", ingredientId = "banana")
+        val bar = FoodItemRequest("Banana bar", 2.0, "item", "raw", "raw", ingredientId = "off:1")
+        `when`(ingredientSearchService.search("banana", null, 10))
+            .thenReturn(IngredientSearchService.SearchResult(1, suggestions))
+        `when`(nutritionService.getNutrition(listOf(banana, bar)))
+            .thenReturn(listOf(profile(banana, 214.0), profile(bar, null, source = "unavailable")))
+
+        mockMvc.get("/ingredients/search") {
+            param("q", "banana")
+            param("quantity", "2")
+            param("unit", "item")
+            param("cooking_method", "raw")
+        }.andExpect {
+            status { isOk() }
+            jsonPath("$[0].nutrition.energyKcal") { value(214.0) }
+            jsonPath("$[0].nutrition.unit") { value("item") }
+            jsonPath("$[1].nutrition") { doesNotExist() }
+            jsonPath("$[2].nutrition.source") { value("unavailable") }
+            jsonPath("$[2].nutrition.available") { value(false) }
+        }
+    }
+
+    @Test
+    fun `GET search passes the unit and the measured state on`() {
+        val milk = FoodItemRequest("Milk", 200.0, "ml", "boiled", "cooked", ingredientId = "milk")
+        `when`(ingredientSearchService.search("milk", null, 10))
+            .thenReturn(IngredientSearchService.SearchResult(1, listOf(IngredientSuggestion("milk", "Milk", "en"))))
+        `when`(nutritionService.getNutrition(listOf(milk))).thenReturn(listOf(profile(milk, 130.0)))
+
+        mockMvc.get("/ingredients/search") {
+            param("q", "milk")
+            param("quantity", "200")
+            param("unit", "ml")
+            param("cooking_method", "boiled")
+            param("measured_state", "cooked")
+        }.andExpect {
+            status { isOk() }
+            jsonPath("$[0].nutrition.energyKcal") { value(130.0) }
+        }
+    }
+
+    @Test
+    fun `GET search with an unsupported unit returns 400, with or without a quantity`() {
+        mockMvc.get("/ingredients/search") {
+            param("q", "banana")
+            param("unit", "oz")
+        }.andExpect { status { isBadRequest() } }
+        mockMvc.get("/ingredients/search") {
+            param("q", "banana")
+            param("quantity", "2")
+            param("unit", "oz")
+            param("cooking_method", "raw")
+        }.andExpect { status { isBadRequest() } }
+        verifyNoInteractions(ingredientSearchService, nutritionService)
+    }
+
+    @Test
+    fun `GET search with an unsupported cooking method returns 400, with or without a quantity`() {
+        mockMvc.get("/ingredients/search") {
+            param("q", "banana")
+            param("cooking_method", "microwaved")
+        }.andExpect { status { isBadRequest() } }
+        mockMvc.get("/ingredients/search") {
+            param("q", "banana")
+            param("quantity", "100")
+            param("cooking_method", "microwaved")
+        }.andExpect { status { isBadRequest() } }
+        verifyNoInteractions(ingredientSearchService, nutritionService)
     }
 
     @Test
@@ -245,7 +335,7 @@ class IngredientControllerTest {
 
     @Test
     fun `GET detail returns the ingredient detail`() {
-        `when`(ingredientSearchService.detail("poulet_filet")).thenReturn(
+        `when`(ingredientSearchService.detail("poulet_filet", null)).thenReturn(
             IngredientDetailResponse(
                 ingredientId = "poulet_filet",
                 names = listOf(LocalizedText("fr", "Poulet, filet"), LocalizedText("en", "Chicken breast")),
@@ -283,7 +373,7 @@ class IngredientControllerTest {
 
     @Test
     fun `GET detail returns 404 for an unknown ingredient id`() {
-        `when`(ingredientSearchService.detail("unknown_id")).thenReturn(null)
+        `when`(ingredientSearchService.detail("unknown_id", null)).thenReturn(null)
 
         mockMvc.get("/ingredients/unknown_id").andExpect {
             status { isNotFound() }

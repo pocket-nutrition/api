@@ -10,19 +10,23 @@ import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 
 @Service
-class RelationshipVoteService(private val relationshipVoteTallyRepository: RelationshipVoteTallyRepository) {
+class RelationshipVoteService(
+    private val relationshipVoteTallyRepository: RelationshipVoteTallyRepository,
+    private val contributorVoteService: ContributorVoteService,
+) {
 
     private val log = LoggerFactory.getLogger(RelationshipVoteService::class.java)
 
     /**
      * Record one vote on a cooking relationship, creating its tally row on first vote.
      * Existing rows are incremented atomically (UPDATE ... SET x = x + 1) so concurrent
-     * votes on the same relationship never lose an increment.
+     * votes on the same relationship never lose an increment. A contributor's new vote replaces their
+     * previous one, so the change can be negative on one side, or nothing at all.
      */
     @Transactional
-    fun vote(request: RelationshipVoteRequest): RelationshipVoteTallyResponse {
-        val upDelta = if (request.direction == "up") 1 else 0
-        val downDelta = if (request.direction == "down") 1 else 0
+    fun vote(request: RelationshipVoteRequest, contributor: Contributor?): RelationshipVoteTallyResponse {
+        val linkKey = "relationship:${request.ingredientId}:${request.cookingMethod}"
+        val (upDelta, downDelta) = contributorVoteService.record(contributor, linkKey, request.direction)
 
         val updated = relationshipVoteTallyRepository.incrementCounts(
             request.ingredientId, request.cookingMethod, upDelta, downDelta,

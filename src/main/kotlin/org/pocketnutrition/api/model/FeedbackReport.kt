@@ -9,9 +9,9 @@ import jakarta.persistence.Table
 import java.time.Instant
 
 /**
- * A public, anonymous feedback report about an ingredient's data quality.
+ * A feedback report about an ingredient's data quality, read by moderators only.
  *
- * Side-channel inbox: written only by api, read only by community.
+ * Side-channel inbox: written and read only by api, deleted after its retention.
  * It is NOT part of the knowledge pipeline — never mirrored to Redis, knowledge YAML files,
  * or the raw source tables.
  */
@@ -45,7 +45,11 @@ class FeedbackReport(
     var source: String? = null,
 
     @Column(name = "source_surface", nullable = false)
-    var sourceSurface: String = "sandbox",
+    var sourceSurface: String = "unknown",
+
+    // Computed by the sender's Vault from the account id. Null for a report sent without an account.
+    @Column(name = "contributor_code")
+    var contributorCode: String? = null,
 
     // Salted hash of the client IP — never the raw IP. Null when no salt is configured.
     @Column(name = "ip_hash")

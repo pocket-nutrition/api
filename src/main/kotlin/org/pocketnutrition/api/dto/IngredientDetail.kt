@@ -27,8 +27,36 @@ data class IngredientDetailResponse(
     val canEatCooked: Boolean? = null,
     @Schema(description = "Typical eating state from the knowledge base: 'raw' or 'cooked'; null when unknown")
     val typicalState: String? = null,
-    @Schema(description = "Reference macro-nutrient profile per 100 g; null when no nutrient data is available")
+    @Schema(description = "Reference macro-nutrient profile per 100 g, present as soon as one of its values is known; null when none is")
     val referenceNutrition: ReferenceNutritionResponse? = null,
+    // What a search result carries, with the same server-side defaults, so a client can log a food it
+    // only knows by id. The fields above keep their own meaning: `referenceWeightG` and
+    // `typicalState` stay null when unknown.
+    @Schema(
+        description = "One serving (\"1 Part\") in the display unit, as in a search result: never 0, and "
+            + "100 when nothing better is known. `referenceWeightG` is the same figure without the fallbacks.",
+        example = "100.0",
+    )
+    val servingG: Double? = null,
+    @Schema(
+        description = "Whether servingG is measured before cooking ('raw') or after ('cooked'), as in a "
+            + "search result. Defaults to 'cooked' when the knowledge base has no value.",
+    )
+    val portionMeasuredState: String? = null,
+    @Schema(description = "Per-method yield factor (cooked_weight / raw_weight) from the knowledge base; null when unknown")
+    val yieldFactors: Map<String, Double>? = null,
+    @Schema(description = "Natural measurement mode: 'item' = countable whole units, 'weight' = grams, 'volume' = mL, 'measure' = culinary units; null = weight by default")
+    val servingMode: String? = null,
+    @Schema(description = "Display label for one whole unit per available language, when serving_mode is 'item' (e.g. 'oeuf'/'egg')")
+    val unitLabels: List<LocalizedText> = emptyList(),
+    @Schema(description = "Brand that sells this Open Food Facts product; null for canonical ingredients and recipes")
+    val brand: String? = null,
+    @Schema(description = "Source type: 'ingredient', 'recipe' or 'off_product'")
+    val productType: String? = null,
+    @Schema(description = "Product front image URL from Open Food Facts; null for canonical ingredients or when unavailable")
+    val imageUrl: String? = null,
+    @Schema(description = "Recipe components with per-person default weights; only present when productType is 'recipe'")
+    val recipeComponents: List<RecipeComponentResponse>? = null,
 )
 
 @Schema(description = "Reference macro-nutrient values per 100 g, from the Ciqual-aligned source")

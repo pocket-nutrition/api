@@ -1,5 +1,6 @@
 package org.pocketnutrition.api
 
+import org.pocketnutrition.api.repository.FeedbackRepository
 import org.pocketnutrition.api.repository.NutritionCacheRepository
 import org.pocketnutrition.api.service.FeedbackService
 import org.pocketnutrition.api.service.IngredientResolutionService
@@ -33,6 +34,9 @@ class ApiApplicationTests {
     private lateinit var ingredientSearchService: IngredientSearchService
 
     // Depends on the JPA FeedbackRepository (JPA auto-config is excluded above), so mock it.
+    @MockitoBean
+    private lateinit var feedbackRepository: FeedbackRepository
+
     @MockitoBean
     private lateinit var feedbackService: FeedbackService
 

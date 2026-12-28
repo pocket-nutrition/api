@@ -14,7 +14,7 @@ data class FeedbackCorrection(
     val unit: String? = null,
 )
 
-@Schema(description = "Anonymous report: structured corrections and/or a free-text comment about an ingredient")
+@Schema(description = "Report: structured corrections and/or a free-text comment about an ingredient")
 data class FeedbackRequest(
     @Schema(description = "The food name as shown to the user", example = "poivre noir")
     val name: String,
@@ -28,6 +28,19 @@ data class FeedbackRequest(
     val measuredState: String? = null,
     @Schema(description = "Origin of the result shown to the user (ml/cache/off_direct/…)", nullable = true)
     val source: String? = null,
-    @Schema(description = "Which client surface this report came from", nullable = true, example = "community")
+    @Schema(
+        description = "Which client surface this report came from: sandbox, calculator, community, ios or android. " +
+            "Omitted, the report is stored as unknown.",
+        nullable = true,
+        example = "community",
+    )
     val sourceSurface: String? = null,
+    @Schema(
+        description = "Id of the ingredient or product the user was looking at, as returned by /ingredients/search. " +
+            "The report is stored on it. Omitted, the report is stored on the ingredient whose name, plural or " +
+            "alias equals `name`, or on none.",
+        nullable = true,
+        example = "black_pepper",
+    )
+    val ingredientId: String? = null,
 )

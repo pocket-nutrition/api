@@ -202,9 +202,36 @@ class BarcodeServiceTest {
     }
 
     @Test
+    fun `a scanned product with one known macro is available, and the others are null`() {
+        stubDocument("5410693100553", SearchDoc(productId = "off:5410693100553", productType = "off_product",
+            labels = listOf(LabelDoc(lang = "en", text = "Oil")), fatG = 100.0))
+
+        val nutrition = assertNotNull(service.findByBarcode("5410693100553", "fr")?.nutrition)
+
+        assertTrue(nutrition.available)
+        assertEquals(100.0, nutrition.fatG)
+        assertNull(nutrition.energyKcal)
+        assertNull(nutrition.proteinG)
+        assertNull(nutrition.carbohydratesG)
+    }
+
+    @Test
     fun `an unknown barcode returns null`() {
         stubDocument("0000000000000", null)
 
         assertNull(service.findByBarcode("0000000000000", "fr"))
+    }
+
+    @Test
+    fun `a scanned drink carries its alcohol by volume, and the grams per 100 ml in its nutrition`() {
+        stubDocument("5410693100553", ristorante.copy(
+            productId = "off:5410693100553", alcoholG = 6.6276, alcoholVolPct = 8.4,
+        ))
+
+        val result = assertNotNull(service.findByBarcode("5410693100553", "fr"))
+
+        assertEquals(8.4, result.alcoholVolPct)
+        assertEquals(8.4, result.nutrition?.alcoholVolPct)
+        assertEquals(6.6276, result.nutrition?.alcoholG)
     }
 }

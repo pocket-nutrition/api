@@ -41,55 +41,92 @@ GET /health  →  200 OK
 
 `source` values: `"cache"` | `"ml"` | `"unavailable"`
 
-## Feedback (anonymous)
+A nutrient is `null` when its value is unknown, energy, protein, fat and carbohydrate included; `0` is
+always a real zero.
+
+## Reports and votes
+
+Sent with a Vault account; reports are read by moderators only, and deleted after 12 months.
 
 ```
 POST /feedback
+Authorization: Bearer pnc_…                      a contributor token, never an owner key
+X-Vault-Url: https://vault.pocketnutrition.org   the Vault that issued it
 { "name": "poivre noir",
   "corrections": [
     { "category": "measures", "code": "reference_weight", "value": "5", "unit": "g" },
     { "category": "measures", "code": "serving_unit", "value": "pinch" }
   ],
   "comment": "optionnel",
-  "cookingMethod": "raw", "measuredState": "raw", "source": "ml" }
+  "cookingMethod": "raw", "measuredState": "raw", "source": "ml",
+  "sourceSurface": "android", "ingredientId": "black_pepper" }
 
 → 201 { "status": "received" }     (400 if no corrections AND no comment, or unknown category/code)
+
+GET /feedback?ingredientId=black_pepper&offset=0&limit=5     (same two headers; ingredientId is optional)
+→ 200 { "reports": [...], "total": 3 }   (moderators only; no IP hash, user agent or status in the answer)
+
+POST /mappings/vote        GET /mappings/votes        up/down votes on an ingredient↔source mapping
+POST /relationships/vote   GET /relationships/votes   up/down votes on a raw→cooked relationship
 ```
 
-Anonymous users (e.g. from the sandbox results screen) report that an ingredient's data looks
-wrong or is missing. The endpoint resolves the reported name to a canonical slug (reusing
-`IngredientResolutionService`, falling back to `slugify`) and stores the report in the
-`feedback_report` PostgreSQL table — a **side-channel inbox** that is never written back to the
-knowledge pipeline (Redis / YAML files in a private repository / raw source tables). The team reviews reports read-only
-at `community.pocketnutrition.org/ui/feedback` and applies accepted fixes through the normal proposal
-tools, which commit to the knowledge repository.
+**The sender.** The person's device asks its Vault for a contributor token for this server
+(`POST /v1/contributor-tokens`, see `docs/PROTOCOL.md` in the vault repository). This API asks that Vault what the token proves
+(`GET /v1/contributor`): a code that is always the same for one account, a role (`contributor`, `moderator` or
+`blocked`), whether the account is less than a week old and the server the token was made for. It never receives the username, the account id, an
+owner key or the passphrase. Only the Vaults in `PN_TRUSTED_VAULTS` are ever called.
 
-A report carries one or more structured `corrections` (category + specific code + proposed value)
-and/or a free-text `comment`. Categories: `nutrition` · `identity` · `measures` · `cooking` · `other`
-(codes validated against an allowlist in `FeedbackController`).
+A token made for a server that is not in `PN_TOKEN_AUDIENCES` is refused: a stranger's server that receives a
+report cannot vote here, or read the reports, in the sender's name. The refusal is logged with the name asked for.
 
-The `feedback_report` table and its `corrections` column are created by Flyway migrations
-(`db/migration/V1__feedback_report.sql`, `V2__feedback_corrections.sql`); Hibernate never manages schema (`ddl-auto=none`).
+**Refusals** carry `{"error": "<code>", "message": "<sentence>"}`:
 
-> **Rate limiting / abuse control — NOT implemented in the MVP.** `POST /feedback` is public and
-> unauthenticated with no per-IP throttling (a deliberate trade-off). Mitigations in place: input
-> length caps, enum validation, and IPs stored only as a salted hash (`FEEDBACK_IP_HASH_SALT`, empty
-> by default → no IP stored). To add throttling, attach a per-IP rate-limiting middleware to the
-> API Ingress in your own deployment manifests.
+| Status | `error` | When |
+|---|---|---|
+| 401 | `account_required` | No token |
+| 401 | `invalid_token` | Expired, unknown, not a contributor token, or made for a server not in `PN_TOKEN_AUDIENCES` |
+| 403 | `vault_not_trusted` | The Vault is not in `PN_TRUSTED_VAULTS` |
+| 403 | `account_blocked` | The operator of the Vault blocked the account |
+| 403 | `moderator_required` | `GET /feedback` without the moderator role |
+| 429 | `quota_exceeded` | Above the quota; `Retry-After` gives the wait in seconds |
+| 503 | `vault_unavailable` | The Vault cannot answer; try again |
 
-## Confidence votes (anonymous)
+**Quotas**, per account over sliding windows: 20 reports per hour and 50 per day, 5 reports per day during the
+first week of the account, 120 votes per hour and 300 per day.
 
-```
-POST /mappings/vote        GET /mappings/votes        — up/down votes on an ingredient↔source mapping
-POST /relationships/vote   GET /relationships/votes   — up/down votes on a raw→cooked relationship
-```
+**Reports.** `sourceSurface` says which client sent the report (`sandbox`, `calculator`, `community`, `ios`,
+`android`); a report without it is stored as `unknown`, a value no client may send. The report is stored on
+`ingredientId`, the food on screen. Without it, the report goes to the ingredient whose name, plural or alias
+equals `name`, or to none. A report carries one or more structured `corrections` (category + specific code +
+proposed value) and/or a free-text `comment`. Categories: `nutrition` · `identity` · `measures` · `cooking` ·
+`other` (codes validated against an allowlist in `FeedbackController`).
 
-Clients let people say whether a mapping (for example a Ciqual entry matched to an ingredient) or a
-cooking relationship looks right. Votes are anonymous and stored as per-item tallies
-(`mapping_vote_tally`, `relationship_vote_tally`, created by Flyway migrations `V3` and `V4`). Like
-feedback reports, they are never written back to the knowledge pipeline: the maintainers read the tallies
-and make the change in the knowledge repository themselves. See the OpenAPI document for the exact
-request and response shapes.
+A maintainer turns a valid report into a change in the knowledge repository by hand. Nothing marks a report as
+handled: the `status` column exists but nothing writes it.
+
+**Votes.** One vote counts per account and per link: voting again replaces the previous vote. Totals are public,
+who voted never is. They keep the votes cast before accounts were required.
+
+**Deletion.** `ContributionRetentionService` runs every day and deletes each report, corrections included, 12
+months after it was sent. Votes are kept.
+
+**Storage.** `feedback_report`, `mapping_vote_tally`, `relationship_vote_tally`, `contributor_vote` (the current vote
+of each code on each link) and `contribution_event` (what the quotas count, kept one day), created by the Flyway
+migrations in `db/migration`; Hibernate never manages schema (`ddl-auto=none`). They are side-channel tables, never
+written back to the knowledge pipeline (Redis / the YAML files of the knowledge repository / raw source tables).
+
+| Setting | Default | |
+|---|---|---|
+| `PN_TRUSTED_VAULTS` | `vault.pocketnutrition.org` | Hosts, comma-separated, with the port when it is not the default one. A Vault decides its own codes and roles: list only servers you trust |
+| `PN_TOKEN_AUDIENCES` | `api.pocketnutrition.org,community.pocketnutrition.org` | Names under which people reach this API: its own host and the Food Dataset site's, with the port when it is not the default one. Set it when you host your own |
+| `PN_REQUIRE_ACCOUNT_FOR_REPORTS`, `PN_REQUIRE_ACCOUNT_FOR_VOTES` | `true` | `false` also accepts them without an account, for clients that cannot send one yet |
+| `PN_REPORTS_PER_HOUR`, `PN_REPORTS_PER_DAY`, `PN_NEW_ACCOUNT_REPORTS_PER_DAY` | 20, 50, 5 | |
+| `PN_VOTES_PER_HOUR`, `PN_VOTES_PER_DAY` | 120, 300 | |
+| `PN_REPORT_RETENTION_MONTHS`, `PN_RETENTION_CRON` | 12, `0 40 3 * * *` (UTC) | |
+| `FEEDBACK_IP_HASH_SALT` | empty | Set, a salted hash of the sender's IP address is stored with a report sent without an account; never next to a code |
+
+`ContributionDatabaseTest` checks the migrations, the quota lock, vote replacement and the deletion on a real
+PostgreSQL. CI has none: run it with `PN_TEST_DATABASE_URL` set to an empty database.
 
 ## Request flow
 
@@ -97,17 +134,17 @@ request and response shapes.
 POST /nutrition { name: "chicken breast", cookingMethod: "grilled" }
   │
   ├─ IngredientResolutionService
-  │    ES fuzzy search on ingredient_search index
-  │    "chicken breast" → ingredient_id: "poulet_filet"
-  │    (falls back to slugify(name) if no match)
+  │    exact name, plural or alias in the product_search index, accents and case aside
+  │    "chicken breast" → ingredient_id: "chicken_breast"
+  │    (no match → "unavailable", unless the name is itself an ingredient id)
   │
   ├─ ElasticsearchCacheService
-  │    Cache key: "poulet_filet::grilled"  ← language-neutral
+  │    Cache key: "chicken_breast::grilled"  ← language-neutral
   │    Hit  → return cached result (source: "cache")
   │    Miss → continue
   │
   └─ HttpMlClientService
-       POST ml/predict { ingredient_id: "poulet_filet", weight_g: 150 }
+       POST ml/predict { ingredient_id: "chicken_breast", weight_g: 150 }
        → store in cache, return result (source: "ml")
 ```
 
@@ -129,7 +166,7 @@ org.pocketnutrition.api/
   repository/          # NutritionCacheRepository
   service/
     NutritionService              # orchestrator: resolve → cache → ML
-    IngredientResolutionService   # ES fuzzy lookup on ingredient_search index
+    IngredientResolutionService   # exact name lookup in the product_search index
     ResolvedFoodItem              # (request, ingredientId) pair
     ElasticsearchCacheService     # cache keyed by ingredientId::cookingMethod
     HttpMlClientService           # REST client → ml
@@ -141,14 +178,13 @@ org.pocketnutrition.api/
 
 | Index | Purpose |
 |-------|---------|
-| `nutrition_cache` | Caches ML results, key: `${ingredientId}::${cookingMethod}`. Deleted by `pocket-nutrition/ingest` after each model retrain — recreated automatically on next write. |
-| `ingredient_search` | Multilingual ingredient lookup (FR/EN, singular/plural) — written by `pocket-nutrition/ingest`, read-only here |
+| `nutrition_cache` | Caches ML results, key: `${ingredientId}::${cookingMethod}`. Deleted by [`ingest`](https://github.com/pocket-nutrition/ingest) after each model retrain — recreated automatically on next write. |
+| `product_search` | Ingredients, recipes and Open Food Facts products, with their names in each language — written by [`ingest`](https://github.com/pocket-nutrition/ingest), read-only here |
 
 ## Kubernetes
 
-No `k8s/` manifests or CI pipeline are included yet — see [CLAUDE.md](CLAUDE.md#cicd)
-and [CLAUDE.md](CLAUDE.md#kubernetes) for why, and for a recommended replacement if you deploy
-this yourself.
+No Kubernetes manifests are included: see [AGENTS.md](AGENTS.md#kubernetes) for the health probe to use if you
+write your own.
 
 ## License
 

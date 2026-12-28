@@ -18,8 +18,8 @@ class HttpMlClientService(
     private val log = LoggerFactory.getLogger(HttpMlClientService::class.java)
     private val responseType = object : ParameterizedTypeReference<MlPredictionResponse>() {}
 
-    override fun predict(items: List<ResolvedFoodItem>): List<MlPredictionResponse> =
-        items.mapNotNull { item -> predictOne(item) }
+    override fun predict(items: List<ResolvedFoodItem>): List<MlPredictionResponse?> =
+        items.map { item -> predictOne(item) }
 
     private fun predictOne(item: ResolvedFoodItem): MlPredictionResponse? {
         val rawProfile = rawProfileLookupService.lookup(item.ingredientId)

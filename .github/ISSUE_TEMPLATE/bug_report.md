@@ -37,7 +37,7 @@ What actually happened (include the full response body and HTTP status code if r
 - OS:
 - Deployment: local (`./mvnw spring-boot:run`) / Docker / other:
 - Elasticsearch reachable: yes/no
-- `pocket-nutrition-ml` reachable: yes/no
+- [`ml`](https://github.com/pocket-nutrition/ml) reachable: yes/no
 
 ## Logs
 

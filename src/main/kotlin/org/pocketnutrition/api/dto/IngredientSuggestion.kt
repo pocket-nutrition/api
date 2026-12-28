@@ -41,6 +41,8 @@ data class IngredientSuggestion(
     val brand: String? = null,
     @Schema(description = "Knowledge-base food group (21-value closed vocabulary); 'other' for OFF products and recipes")
     val foodGroup: String? = null,
+    @Schema(description = "Alcohol by volume (% vol); null when unknown")
+    val alcoholVolPct: Double? = null,
     @Schema(description = "Natural measurement mode: 'item' = countable whole units, 'weight' = grams, 'volume' = mL, 'measure' = culinary units; null = weight by default")
     val servingMode: String? = null,
     @Schema(description = "Display label for one whole unit per available language, when serving_mode is 'item' (e.g. 'oeuf'/'egg')")
@@ -49,6 +51,8 @@ data class IngredientSuggestion(
     val states: Map<String, StateMeta>? = null,
     @Schema(description = "Recipe components with per-person default weights; only present when productType is 'recipe'")
     val recipeComponents: List<RecipeComponent>? = null,
+    @Schema(description = "Whether the query is exactly a name, plural or alias of this result; null outside a search")
+    val exactMatch: Boolean? = null,
 )
 
 @Schema(description = "One ingredient of a generic recipe, with its default portion and cooking method")

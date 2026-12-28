@@ -8,10 +8,10 @@ data class CachedNutritionResult(
     @Id val id: String,
     val name: String,
     val cookingMethod: String,
-    val energyKcal: Double,
-    val proteinG: Double,
-    val fatG: Double,
-    val carbohydratesG: Double,
+    val energyKcal: Double?,
+    val proteinG: Double?,
+    val fatG: Double?,
+    val carbohydratesG: Double?,
     val fiberG: Double?,
     val waterG: Double?,
     val sugarsG: Double?,
@@ -32,6 +32,8 @@ data class CachedNutritionResult(
     val vitaminB6Mg: Double?,
     val vitaminB12Ug: Double?,
     val niacinMg: Double?,
+    // The % vol is not cached: it belongs to the ingredient, not to 100 g of an answer.
+    val alcoholG: Double? = null,
     val confidence: Double,
     val source: String = "ml",
 ) {

@@ -64,12 +64,27 @@ data class IngredientSuggestionWithNutrition(
         example = "vegetable",
     )
     val foodGroup: String? = null,
+    @Schema(
+        description = "Alcohol by volume (% vol), for display: as published for an Open Food Facts product, "
+            + "derived from the alcohol per 100 g and the density for a knowledge-base ingredient. Does not "
+            + "depend on the quantity. 0 when the sources publish 0, null when it is unknown.",
+        nullable = true,
+        example = "8.4",
+    )
+    val alcoholVolPct: Double? = null,
     @Schema(description = "Natural measurement mode: 'item' = countable whole units, 'weight' = grams, 'volume' = mL, 'measure' = culinary units; null = weight by default")
     val servingMode: String? = null,
     @Schema(description = "Display label for one whole unit per available language, when serving_mode is 'item' (e.g. 'oeuf'/'egg')")
     val unitLabels: List<LocalizedText> = emptyList(),
     @Schema(description = "Recipe components with per-person default weights; only present when productType is 'recipe'")
     val recipeComponents: List<RecipeComponentResponse>? = null,
+    @Schema(
+        description = "Whether the whole query is exactly a name, plural or alias of this result in the "
+            + "requested language, ignoring case, accents and punctuation. Computed here because plurals are "
+            + "never sent to a client. Says nothing about the kind of result: a packaged product can match "
+            + "exactly too, see `productType`. Null outside a search (barcode, recipe components).",
+    )
+    val exactMatch: Boolean? = null,
 )
 
 @Schema(description = "One ingredient of a generic recipe, with its default portion and cooking method")

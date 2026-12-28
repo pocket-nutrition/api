@@ -1,9 +1,13 @@
 package org.pocketnutrition.api.controller
 
 import org.pocketnutrition.api.dto.RelationshipVoteTallyResponse
+import org.pocketnutrition.api.service.ContributionRefusedException
+import org.pocketnutrition.api.service.ContributorService
 import org.pocketnutrition.api.service.RelationshipVoteService
 import org.junit.jupiter.api.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest
@@ -22,9 +26,12 @@ class RelationshipVoteControllerTest {
     @MockitoBean
     private lateinit var relationshipVoteService: RelationshipVoteService
 
+    @MockitoBean
+    private lateinit var contributorService: ContributorService
+
     @Test
     fun `POST vote returns 201 with the updated tally`() {
-        whenever(relationshipVoteService.vote(any())).thenReturn(RelationshipVoteTallyResponse(upvotes = 1, downvotes = 0))
+        whenever(relationshipVoteService.vote(any(), anyOrNull())).thenReturn(RelationshipVoteTallyResponse(upvotes = 1, downvotes = 0))
         mockMvc.post("/relationships/vote") {
             contentType = MediaType.APPLICATION_JSON
             content = """{"ingredientId":"chicken_breast","cookingMethod":"grilled","direction":"up"}"""
@@ -98,5 +105,19 @@ class RelationshipVoteControllerTest {
         }.andExpect {
             status { isBadRequest() }
         }
+    }
+
+    @Test
+    fun `POST vote without an account is refused and nothing is counted`() {
+        whenever(contributorService.forVote(anyOrNull(), anyOrNull()))
+            .thenThrow(ContributionRefusedException.accountRequired())
+        mockMvc.post("/relationships/vote") {
+            contentType = MediaType.APPLICATION_JSON
+            content = """{"ingredientId":"chicken_breast","cookingMethod":"grilled","direction":"up"}"""
+        }.andExpect {
+            status { isUnauthorized() }
+            jsonPath("$.error") { value("account_required") }
+        }
+        verifyNoInteractions(relationshipVoteService)
     }
 }

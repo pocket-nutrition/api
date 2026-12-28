@@ -6,6 +6,9 @@ import org.pocketnutrition.api.repository.MappingVoteTallyRepository
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.eq
+import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -14,7 +17,12 @@ import org.mockito.kotlin.whenever
 class MappingVoteServiceTest {
 
     private val repository: MappingVoteTallyRepository = mock()
-    private val service = MappingVoteService(repository)
+    private val votes: ContributorVoteService = mock {
+        // The delta of a vote without an account; replacing a vote is ContributorVoteServiceTest's subject.
+        on { record(isNull(), any(), eq("up")) } doReturn VoteDelta(1, 0)
+        on { record(isNull(), any(), eq("down")) } doReturn VoteDelta(0, 1)
+    }
+    private val service = MappingVoteService(repository, votes)
 
     @Test
     fun `first vote on an untracked association creates its tally row`() {
@@ -23,7 +31,7 @@ class MappingVoteServiceTest {
         whenever(repository.findBySourceAndSourceIdAndCookingMethod("ciqual", "9102", "raw"))
             .thenReturn(MappingVoteTally("ciqual", "9102", "raw", upvotes = 1, downvotes = 0))
 
-        val result = service.vote(MappingVoteRequest("ciqual", "9102", "raw", "up"))
+        val result = service.vote(MappingVoteRequest("ciqual", "9102", "raw", "up"), null)
 
         assertEquals(1, result.upvotes)
         assertEquals(0, result.downvotes)
@@ -36,7 +44,7 @@ class MappingVoteServiceTest {
         whenever(repository.findBySourceAndSourceIdAndCookingMethod("ciqual", "9102", "raw"))
             .thenReturn(MappingVoteTally("ciqual", "9102", "raw", upvotes = 3, downvotes = 5))
 
-        val result = service.vote(MappingVoteRequest("ciqual", "9102", "raw", "down"))
+        val result = service.vote(MappingVoteRequest("ciqual", "9102", "raw", "down"), null)
 
         assertEquals(3, result.upvotes)
         assertEquals(5, result.downvotes)

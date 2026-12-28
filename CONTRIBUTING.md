@@ -1,7 +1,7 @@
 # Contributing to Pocket Nutrition API
 
 Thanks for your interest in contributing. This project is a Spring Boot 4 / Kotlin REST API — see
-[README.md](README.md) for what it does and [CLAUDE.md](CLAUDE.md) for the full architecture,
+[README.md](README.md) for what it does and [AGENTS.md](AGENTS.md) for the full architecture,
 package layout, and API contract reference.
 
 ## Prerequisites
@@ -34,7 +34,7 @@ docker build -t pocket-nutrition-api:local .
   mixing the two annotations in the same context causes flaky test setups.
 - Follow Arrange-Act-Assert. Name tests with backtick-quoted descriptive sentences, e.g.
   `` fun `POST nutrition returns 200 with nutritional profiles`() ``.
-- See the "Testing strategy" table in [CLAUDE.md](CLAUDE.md#testing-strategy) for which test class
+- See the "Testing strategy" table in [AGENTS.md](AGENTS.md#testing-strategy) for which test class
   covers which layer (full context, `@WebMvcTest`, or plain Mockito unit test) before adding a new one.
 
 ## Changing the API contract
@@ -46,7 +46,7 @@ with the server. Any change to a request/response DTO must regenerate this snaps
 
 The full procedure (which files to touch, the append-only compatibility rules, and why the
 regenerate step always takes two test runs) is documented in
-[CLAUDE.md → "API contract — read this before changing any DTO"](CLAUDE.md#api-contract--read-this-before-changing-any-dtos).
+[AGENTS.md → "API contract — read this before changing any DTO"](AGENTS.md#api-contract--read-this-before-changing-any-dtos).
 Read it before touching anything under `dto/` or `client/dto/`.
 
 ## Branch and PR workflow
@@ -79,7 +79,7 @@ in issues.
 
 - Kotlin, `val` over `var`, no `!!` (prefer `?.`, `?:`, or `requireNotNull`).
 - Keep DTOs in `client/dto/` snake_case (they mirror the Python FastAPI schema) — do not add
-  `@JsonProperty` or rename those fields (see [CLAUDE.md](CLAUDE.md#ml-client-dtos)).
+  `@JsonProperty` or rename those fields (see [AGENTS.md](AGENTS.md#ml-client-dtos)).
 - All code, comments, and commit messages in English.
 
 ## CI and releases

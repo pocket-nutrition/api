@@ -10,19 +10,23 @@ import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 
 @Service
-class MappingVoteService(private val mappingVoteTallyRepository: MappingVoteTallyRepository) {
+class MappingVoteService(
+    private val mappingVoteTallyRepository: MappingVoteTallyRepository,
+    private val contributorVoteService: ContributorVoteService,
+) {
 
     private val log = LoggerFactory.getLogger(MappingVoteService::class.java)
 
     /**
      * Record one vote on a mapping association, creating its tally row on first vote.
      * Existing rows are incremented atomically (UPDATE ... SET x = x + 1) so concurrent
-     * votes on the same association never lose an increment.
+     * votes on the same association never lose an increment. A contributor's new vote replaces their
+     * previous one, so the change can be negative on one side, or nothing at all.
      */
     @Transactional
-    fun vote(request: MappingVoteRequest): MappingVoteTallyResponse {
-        val upDelta = if (request.direction == "up") 1 else 0
-        val downDelta = if (request.direction == "down") 1 else 0
+    fun vote(request: MappingVoteRequest, contributor: Contributor?): MappingVoteTallyResponse {
+        val linkKey = "mapping:${request.source}:${request.sourceId}:${request.cookingMethod}"
+        val (upDelta, downDelta) = contributorVoteService.record(contributor, linkKey, request.direction)
 
         val updated = mappingVoteTallyRepository.incrementCounts(
             request.source, request.sourceId, request.cookingMethod, upDelta, downDelta,

@@ -32,9 +32,17 @@ private const val DEFAULT_PORTION_MEASURED_STATE = "cooked"
 private fun IngredientSuggestion.oneServing(): Double {
     val serving = servingUnits.firstOrNull { it.unit == "serving" }
         ?.let { if (displayUnit == "ml" && it.volumeMl > 0) it.volumeMl else it.grams }
-        ?.takeIf { it > 0 }
-    return serving ?: portionG?.takeIf { it > 0 } ?: DEFAULT_SERVING_G
+    return onePart(serving, portionG)
 }
+
+/**
+ * The same "1 Part" for an Open Food Facts document, so that `POST /nutrition` with unit `item`
+ * weighs what search and barcode answers announce as `servingG`.
+ */
+internal fun SearchDoc.productServing(): Double = onePart(servingSizeG, portionG)
+
+private fun onePart(serving: Double?, portion: Double?): Double =
+    serving?.takeIf { it > 0 } ?: portion?.takeIf { it > 0 } ?: DEFAULT_SERVING_G
 
 /**
  * The one mapping from a search suggestion to its public response, shared by the search and the
@@ -64,6 +72,7 @@ internal fun IngredientSuggestion.toResponse(nutrition: NutritionalProfileRespon
         imageUrl = imageUrl,
         brand = brand,
         foodGroup = foodGroup,
+        alcoholVolPct = alcoholVolPct,
         servingMode = servingMode,
         unitLabels = unitLabels,
         recipeComponents = recipeComponents?.map { c ->
@@ -73,4 +82,5 @@ internal fun IngredientSuggestion.toResponse(nutrition: NutritionalProfileRespon
                 ingredient = c.ingredient.toResponse(null),
             )
         },
+        exactMatch = exactMatch,
     )

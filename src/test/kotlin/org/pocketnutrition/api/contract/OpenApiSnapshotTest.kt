@@ -1,8 +1,11 @@
 package org.pocketnutrition.api.contract
 
 import org.mockito.kotlin.whenever
+import org.pocketnutrition.api.dto.SUPPORTED_COOKING_METHODS
+import org.pocketnutrition.api.dto.SUPPORTED_UNITS
 import org.pocketnutrition.api.dto.ReferenceIntakeValue
 import org.pocketnutrition.api.dto.ReferenceIntakesResponse
+import org.pocketnutrition.api.repository.FeedbackRepository
 import org.pocketnutrition.api.repository.NutritionCacheRepository
 import org.pocketnutrition.api.service.FeedbackService
 import org.pocketnutrition.api.service.IngredientResolutionService
@@ -61,6 +64,9 @@ class OpenApiSnapshotTest {
 
     @MockitoBean
     private lateinit var ingredientSearchService: IngredientSearchService
+
+    @MockitoBean
+    private lateinit var feedbackRepository: FeedbackRepository
 
     @MockitoBean
     private lateinit var feedbackService: FeedbackService
@@ -132,27 +138,18 @@ class OpenApiSnapshotTest {
     }
 
     @Test
-    fun `published cookingMethod enum matches the controller validation whitelist`() {
-        val doc = ObjectMapper().readTree(fetchSpecPrettyPrinted())
-        val enumNode = doc.path("components").path("schemas").path("FoodItemRequest")
-            .path("properties").path("cookingMethod").path("enum")
-
-        val published = mutableSetOf<String>()
-        enumNode.forEach { published.add(it.asString()) }
-
-        // Mirrors the setOf(...) guard in NutritionController.getNutrition. These must agree, or a
-        // generated client gets an enum that cannot express a value the server accepts — and that
-        // is unfixable in an already-shipped binary.
-        val accepted: Set<String> =
-            setOf("raw", "boiled", "steamed", "grilled", "roasted", "fried", "cooked")
-
-        assertEquals(
-            accepted,
-            published.toSet(),
-            "The published cookingMethod enum disagrees with NutritionController's validation " +
-                "whitelist.",
-        )
+    fun `published unit and cookingMethod enums match the values the controllers accept`() {
+        // These must agree, or a generated client gets an enum that cannot express a value the
+        // server accepts — and that is unfixable in an already-shipped binary.
+        assertEquals(SUPPORTED_UNITS, publishedEnum("unit"))
+        assertEquals(SUPPORTED_COOKING_METHODS, publishedEnum("cookingMethod"))
     }
+
+    private fun publishedEnum(property: String): Set<String> =
+        ObjectMapper().readTree(fetchSpecPrettyPrinted())
+            .path("components").path("schemas").path("FoodItemRequest")
+            .path("properties").path(property).path("enum").values()
+            .map { it.asString() }.toSet()
 
     /**
      * The wire and the spec must name fields identically, or a generated client fails to decode a
@@ -216,6 +213,6 @@ class OpenApiSnapshotTest {
          * `src/main/resources/application.properties` and `src/test/resources/application.properties`
          * — three places in total.
          */
-        const val EXPECTED_CONTRACT_VERSION = "2.6.0"
+        const val EXPECTED_CONTRACT_VERSION = "3.4.0"
     }
 }

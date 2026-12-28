@@ -40,8 +40,8 @@ data class MlRawProfile(
     val vitamin_b6_mg: Double?,
     val vitamin_b12_ug: Double?,
     val niacin_mg: Double?,
+    val alcohol_g: Double? = null,
     val food_group: String,
-    val is_plant: Boolean,
 )
 
 data class MlIngredientInput(

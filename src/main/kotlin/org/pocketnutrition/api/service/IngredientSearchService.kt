@@ -5,6 +5,7 @@ import co.elastic.clients.elasticsearch._types.FieldValue
 import co.elastic.clients.elasticsearch._types.query_dsl.ChildScoreMode
 import co.elastic.clients.elasticsearch._types.query_dsl.FieldValueFactorModifier
 import co.elastic.clients.elasticsearch._types.query_dsl.FunctionBoostMode
+import co.elastic.clients.elasticsearch._types.query_dsl.TextQueryType
 import com.fasterxml.jackson.annotation.JsonProperty
 import org.pocketnutrition.api.client.dto.MlRawProfile
 import org.pocketnutrition.api.dto.IngredientDetailResponse
@@ -20,17 +21,24 @@ import org.springframework.stereotype.Service
 internal data class LabelDoc(
     @JsonProperty("lang") val lang: String? = null,
     @JsonProperty("text") val text: String? = null,
+    /** "name", "plural" or "alias". */
+    @JsonProperty("kind") val kind: String? = null,
 )
 
 /**
- * Picks the label matching [lang], falling back to French, then to whichever label happens to be
- * first. The one place this resolution rule is defined — [BarcodeService] uses the exact same
- * function rather than a second copy of the chain.
+ * Picks the label matching [lang], falling back to English, then French, then whichever label comes
+ * first. English comes before French because an app shows English for the texts it has no translation
+ * for, and food names must follow the same rule. A call that names no language keeps the French
+ * preference it always had. The one place this resolution rule is defined — [BarcodeService] uses the
+ * exact same function rather than a second copy of the chain.
  */
 internal fun List<LabelDoc>?.pickPreferred(lang: String?): LabelDoc? =
-    this?.firstOrNull { it.lang == lang }
-        ?: this?.firstOrNull { it.lang == "fr" }
+    preferredLanguages(lang).firstNotNullOfOrNull { code -> this?.firstOrNull { it.lang == code } }
         ?: this?.firstOrNull()
+
+/** The languages to look at first, in order; [IngredientResolutionService] ranks a shared name with it too. */
+internal fun preferredLanguages(lang: String?): List<String> =
+    if (lang.isNullOrBlank()) listOf("fr") else listOf(lang, "en", "fr")
 
 /** Converts a raw ES label list to the public [LocalizedText] shape, dropping any entry with no lang or text. */
 internal fun List<LabelDoc>?.toLocalizedTexts(): List<LocalizedText> =
@@ -40,6 +48,18 @@ internal data class StateMetaDoc(
     @JsonProperty("portion_g") val portionG: Double? = null,
     @JsonProperty("density_g_ml") val densityGMl: Double? = null,
 )
+
+/**
+ * The density of the state a quantity was measured in. Raw rice and cooked rice differ, so a state
+ * never borrows another's density; only "raw" also accepts "processed", the uncooked food as sold
+ * (flour, oil). Documents without per-state metadata (Open Food Facts) keep their own density.
+ */
+internal fun SearchDoc.densityFor(measuredState: String?): Double? {
+    if (states.isNullOrEmpty()) return densityGMl
+    val state = if (measuredState == "cooked") "cooked" else "raw"
+    return states[state]?.densityGMl
+        ?: if (state == "raw") states["processed"]?.densityGMl else null
+}
 
 internal data class RecipeComponentDoc(
     @JsonProperty("ingredient_id")  val ingredientId: String? = null,
@@ -56,6 +76,7 @@ internal data class SearchDoc(
     @JsonProperty("density_g_ml")        val densityGMl: Double? = null,
     @JsonProperty("portion_g")           val portionG: Double? = null,
     @JsonProperty("serving_unit_types")  val servingUnitTypes: List<String>? = null,
+    @JsonProperty("serving_unit_volumes_ml") val servingUnitVolumesMl: Map<String, Double>? = null,
     @JsonProperty("display_unit")        val displayUnit: String? = null,
     @JsonProperty("serving_mode")        val servingMode: String? = null,
     @JsonProperty("unit_labels")         val unitLabels: List<LabelDoc>? = null,
@@ -70,7 +91,7 @@ internal data class SearchDoc(
     @JsonProperty("package_size_ml")     val packageSizeMl: Double? = null,
     @JsonProperty("package_size_g")      val packageSizeG: Double? = null,
     @JsonProperty("serving_size_g")      val servingSizeG: Double? = null,
-    // nutrients — present for canonical ingredients (all 24) and OFF products (7 macros)
+    // nutrients — present for canonical ingredients (all 25) and OFF products (7 macros and alcohol)
     @JsonProperty("energy_kcal")         val energyKcal: Double? = null,
     @JsonProperty("water_g")             val waterG: Double? = null,
     @JsonProperty("protein_g")           val proteinG: Double? = null,
@@ -95,6 +116,8 @@ internal data class SearchDoc(
     @JsonProperty("vitamin_b6_mg")       val vitaminB6Mg: Double? = null,
     @JsonProperty("vitamin_b12_ug")      val vitaminB12Ug: Double? = null,
     @JsonProperty("niacin_mg")           val niacinMg: Double? = null,
+    @JsonProperty("alcohol_g")           val alcoholG: Double? = null,
+    @JsonProperty("alcohol_vol_pct")     val alcoholVolPct: Double? = null,
 )
 
 @Service
@@ -104,18 +127,24 @@ class IngredientSearchService(
 
     private val log = LoggerFactory.getLogger(IngredientSearchService::class.java)
 
+    /** [termCount] is the number of foods recognised in the query, 1 unless at least two are catalogue names. */
     data class SearchResult(val termCount: Int, val results: List<IngredientSuggestion>)
 
     fun search(q: String, lang: String?, limit: Int): SearchResult {
         val query = q.trim()
         if (query.isEmpty()) return SearchResult(0, emptyList())
 
-        val terms = segment(query)
+        val (terms, termCount) = segment(query)
         if (terms.size == 1) return SearchResult(1, searchSingle(terms[0], lang, limit))
 
         val hasExplicitSeparator = query.contains(Regex("[,;]"))
-        val searchTerms = if (terms.size > 1 && !hasExplicitSeparator) listOf(query) + terms else terms
-        val perTermResults = searchTerms.map { searchSingle(it, lang, limit) }
+        val searchTerms = if (!hasExplicitSeparator) listOf(query) + terms else terms
+        // Only a match with the whole query is exact: "riz" is not what "riz basmati" asks for.
+        val perTermResults = searchTerms.mapIndexed { i, term ->
+            val isWholeQuery = i == 0 && !hasExplicitSeparator
+            searchSingle(term, lang, limit).map { if (isWholeQuery) it else it.copy(exactMatch = false) }
+        }
+        val exactIds = perTermResults[0].filter { it.exactMatch == true }.map { it.ingredientId }.toSet()
         val seen = mutableSetOf<String>()
         val merged = mutableListOf<IngredientSuggestion>()
 
@@ -136,11 +165,15 @@ class IngredientSearchService(
         for (results in perTermResults) {
             for (result in results.drop(1)) {
                 if (seen.add(result.ingredientId)) merged.add(result)
-                if (merged.size >= limit) return SearchResult(terms.size, merged.take(limit))
+                if (merged.size >= limit) return SearchResult(termCount, merged.markExact(exactIds, limit))
             }
         }
-        return SearchResult(terms.size, merged.take(limit))
+        return SearchResult(termCount, merged.markExact(exactIds, limit))
     }
+
+    /** The window, a result found first through one word of the query keeping the whole query's exact match. */
+    private fun List<IngredientSuggestion>.markExact(exactIds: Set<String>, limit: Int): List<IngredientSuggestion> =
+        take(limit).map { if (it.ingredientId in exactIds) it.copy(exactMatch = true) else it }
 
     /**
      * A product from the full-phrase results whose label is the typed query itself — an exact
@@ -154,10 +187,10 @@ class IngredientSearchService(
         query: String,
         phraseResults: List<IngredientSuggestion>,
     ): IngredientSuggestion? {
-        val normalizedQuery = slugify(query).replace("_", " ")
+        val normalizedQuery = normalizeLabel(query)
         return phraseResults.firstOrNull { suggestion ->
             if (suggestion.productType != "off_product") return@firstOrNull false
-            val normalizedLabel = slugify(suggestion.label).replace("_", " ")
+            val normalizedLabel = normalizeLabel(suggestion.label)
             normalizedLabel == normalizedQuery || normalizedLabel.startsWith("$normalizedQuery ")
         }
     }
@@ -192,7 +225,20 @@ class IngredientSearchService(
     internal open fun searchSingle(q: String, lang: String?, limit: Int): List<IngredientSuggestion> {
         val curated = queryDocs(q, lang, CURATED_TYPES, limit)
         val products = queryDocs(q, lang, PRODUCT_TYPES, limit)
-        return attachRecipeComponents(composeWindow(curated, products, limit), lang)
+        val window = composeWindow(curated, products, limit)
+        val exactIds = window.filter { it.isNamed(q, lang) }.mapNotNull { it.productId }.toSet()
+        return attachRecipeComponents(window, lang).map { it.copy(exactMatch = it.ingredientId in exactIds) }
+    }
+
+    /**
+     * Whether [query] is exactly a name, plural or alias of this document. With a [lang], only that
+     * language's labels count when there are any: English "prune" is not French "prune".
+     */
+    internal fun SearchDoc.isNamed(query: String, lang: String?): Boolean {
+        val wanted = normalizeLabel(query)
+        if (wanted.isEmpty()) return false
+        val own = labels.orEmpty().filter { it.lang == lang }
+        return own.ifEmpty { labels.orEmpty() }.any { it.text != null && normalizeLabel(it.text) == wanted }
     }
 
     /**
@@ -224,6 +270,9 @@ class IngredientSearchService(
         types: List<String>,
         size: Int,
     ): List<SearchDoc> {
+        // Empty for a query with no Latin letter: the exact and prefix clauses are then left out,
+        // because an empty prefix matches every document.
+        val normalized = normalizeLabel(q)
         val response = try {
             esClient.search({ s ->
                 s.index(INDEX_NAME)
@@ -237,6 +286,17 @@ class IngredientSearchService(
                                  f.terms { t ->
                                      t.field("product_type")
                                       .terms { v -> v.value(types.map { FieldValue.of(it) }) }
+                                 }
+                             }
+                             // A curated ingredient without energy has nothing to answer with.
+                             // It stays in the index so that its name resolves to
+                             // "unavailable" and not to a fuzzy neighbour, but it is not offered.
+                             root.mustNot { excluded ->
+                                 excluded.bool { b ->
+                                     b.filter { f ->
+                                         f.term { t -> t.field("product_type").value(FieldValue.of("ingredient")) }
+                                     }
+                                     b.mustNot { e -> e.exists { x -> x.field("energy_kcal") } }
                                  }
                              }
                              root.must { rootMust ->
@@ -254,29 +314,34 @@ class IngredientSearchService(
                                           outerBool.must { mq ->
                                               mq.bool { b ->
                                                   b.should { sh ->
-                                                      sh.matchPhrasePrefix { m ->
-                                                          m.field("labels.text").query(q).boost(3.0f)
+                                                      sh.multiMatch { m ->
+                                                          m.query(q)
+                                                           .type(TextQueryType.PhrasePrefix)
+                                                           .fields(ANALYZED_LABELS)
+                                                           .boost(3.0f)
                                                       }
                                                   }
                                                   b.should { sh ->
                                                       sh.multiMatch { m ->
                                                           m.query(q)
-                                                           .fields("labels.text^2", "labels.normalized^3")
+                                                           .fields("$ANALYZED_LABELS^2", "labels.normalized^3")
                                                            .fuzziness("AUTO")
                                                       }
                                                   }
-                                                  b.should { sh ->
-                                                      sh.term { t ->
-                                                          t.field("labels.normalized.keyword")
-                                                           .value(FieldValue.of(q.lowercase().trim()))
-                                                           .boost(10.0f)
+                                                  if (normalized.isNotEmpty()) {
+                                                      b.should { sh ->
+                                                          sh.term { t ->
+                                                              t.field("labels.normalized.keyword")
+                                                               .value(FieldValue.of(normalized))
+                                                               .boost(10.0f)
+                                                          }
                                                       }
-                                                  }
-                                                  b.should { sh ->
-                                                      sh.prefix { p ->
-                                                          p.field("labels.normalized.keyword")
-                                                           .value(q.lowercase().trim())
-                                                           .boost(4.0f)
+                                                      b.should { sh ->
+                                                          sh.prefix { p ->
+                                                              p.field("labels.normalized.keyword")
+                                                               .value(normalized)
+                                                               .boost(4.0f)
+                                                          }
                                                       }
                                                   }
                                                   b.minimumShouldMatch("1")
@@ -339,6 +404,7 @@ class IngredientSearchService(
             imageUrl = doc.imageUrl,
             brand = doc.brand,
             foodGroup = doc.foodGroup,
+            alcoholVolPct = doc.alcoholVolPct.finite(),
             servingMode = doc.servingMode,
             unitLabels = doc.unitLabels.toLocalizedTexts(),
             states = doc.states?.mapValues { (_, v) -> StateMeta(portionG = v.portionG, densityGMl = v.densityGMl) },
@@ -410,7 +476,6 @@ class IngredientSearchService(
      */
     fun lookupProfile(productId: String): MlRawProfile? {
         val doc = findByProductId(productId) ?: return null
-        val foodGroup = doc.foodGroup ?: "other"
         return MlRawProfile(
             energy_kcal          = doc.energyKcal,
             water_g              = doc.waterG,
@@ -436,8 +501,8 @@ class IngredientSearchService(
             vitamin_b6_mg        = doc.vitaminB6Mg,
             vitamin_b12_ug       = doc.vitaminB12Ug,
             niacin_mg            = doc.niacinMg,
-            food_group           = foodGroup,
-            is_plant             = foodGroup in PLANT_GROUPS,
+            alcohol_g            = doc.alcoholG,
+            food_group           = doc.foodGroup ?: "other",
         )
     }
 
@@ -445,27 +510,58 @@ class IngredientSearchService(
     internal fun lookupDocument(productId: String): SearchDoc? = findByProductId(productId)
 
     /**
+     * The same document, but an Elasticsearch failure is thrown instead of read as "no such
+     * product": a caller that weighs a food must tell the two apart.
+     */
+    internal fun fetchDocument(productId: String): SearchDoc? {
+        val response = esClient.search({ s ->
+            s.index(INDEX_NAME)
+             .query { q -> q.term { t -> t.field("product_id").value(FieldValue.of(productId)) } }
+             .size(1)
+        }, SearchDoc::class.java)
+        return response.hits().hits().firstOrNull()?.source()
+    }
+
+    /**
+     * Density (g/ml) of [ingredientId] in the state its quantity was measured in, from Knowledge.
+     * Null when the knowledge base gives none: callers must not invent one.
+     */
+    fun densityFor(ingredientId: String, measuredState: String?): Double? =
+        lookupDocument(ingredientId)?.densityFor(measuredState)
+
+    /**
      * Full reference detail for one ingredient — the current known values a client shows
      * alongside a correction form. Null when [id] is not in the index.
      */
-    fun detail(id: String): IngredientDetailResponse? = findByProductId(id)?.let { toDetail(id, it) }
+    fun detail(id: String, lang: String? = null): IngredientDetailResponse? = findByProductId(id)?.let { doc ->
+        // A recipe that lost a component has no suggestion: its detail is still served, without components.
+        toDetail(id, doc, attachRecipeComponents(listOf(doc), lang).firstOrNull())
+    }
 
     /**
      * Maps one search document to its detail response. Pulled apart from [detail] so the mapping
      * — the part worth pinning — is testable without an Elasticsearch client, the same split
      * [computeServingUnits] already uses.
      */
-    internal fun toDetail(id: String, doc: SearchDoc): IngredientDetailResponse {
+    internal fun toDetail(
+        id: String,
+        doc: SearchDoc,
+        suggestion: IngredientSuggestion? = null,
+    ): IngredientDetailResponse {
+        // Through the search's own mapping, so a food reads the same by id as in a search.
+        val asSearched = (suggestion ?: toSuggestion(doc.copy(productId = doc.productId ?: id), null))?.toResponse(null)
         // Grouped by whatever lang values are actually present — not an fr/en allowlist — so a
         // third language surfaces here the day the knowledge base has one, with no code change.
-        val labelsByLang = doc.labels.orEmpty().filter { it.lang != null }.groupBy { it.lang!! }
+        // Plurals are indexed to be searched, not shown.
+        val labelsByLang = doc.labels.orEmpty().filter { it.lang != null && it.kind != "plural" }.groupBy { it.lang!! }
         val names = labelsByLang.mapNotNull { (lang, entries) ->
             entries.firstOrNull()?.text?.let { LocalizedText(lang, it) }
         }
         val aliases = labelsByLang.flatMap { (lang, entries) ->
             entries.drop(1).mapNotNull { it.text }.map { LocalizedText(lang, it) }
         }
-        val hasNutrition = doc.energyKcal != null || doc.proteinG != null
+        val hasNutrition =
+            listOf(doc.energyKcal, doc.proteinG, doc.fatG, doc.carbohydratesG, doc.fiberG).any { it != null }
         return IngredientDetailResponse(
             ingredientId = doc.productId ?: id,
             names = names,
@@ -488,78 +584,101 @@ class IngredientSearchService(
             } else {
                 null
             },
+            servingG = asSearched?.servingG,
+            portionMeasuredState = asSearched?.portionMeasuredState,
+            yieldFactors = asSearched?.yieldFactors,
+            servingMode = asSearched?.servingMode,
+            unitLabels = asSearched?.unitLabels.orEmpty(),
+            brand = asSearched?.brand,
+            productType = asSearched?.productType,
+            imageUrl = asSearched?.imageUrl,
+            recipeComponents = asSearched?.recipeComponents,
         )
     }
 
     private fun findByProductId(productId: String): SearchDoc? {
         return try {
-            val response = esClient.search({ s ->
-                s.index(INDEX_NAME)
-                 .query { q -> q.term { t -> t.field("product_id").value(FieldValue.of(productId)) } }
-                 .size(1)
-            }, SearchDoc::class.java)
-            response.hits().hits().firstOrNull()?.source()
+            fetchDocument(productId)
         } catch (e: Exception) {
             log.warn("findByProductId failed for '{}': {}", productId, e.message)
             null
         }
     }
 
+    /** The pieces of a query to search, and how many foods the query names. */
+    private data class Segmentation(val terms: List<String>, val termCount: Int)
+
     /**
      * Split a free-text query into individual ingredient phrases.
-     * Commas and semicolons are explicit separators. For space-only queries,
-     * greedy longest-match probes find multi-word ingredient names (e.g. "pomme de terre").
+     *
+     * Commas and semicolons are explicit separators. A space may separate two foods or belong to
+     * one name, and only the catalogue can tell: from left to right, the longest run of words that
+     * is a catalogue name is one piece, and a word that starts none is a piece of its own.
      */
-    private fun segment(query: String): List<String> {
-        if (query.contains(Regex("[,;]"))) {
-            return query.split(Regex("[,;]+")).map { it.trim() }.filter { it.isNotBlank() }
+    private fun segment(query: String): Segmentation {
+        val isSeparated = query.contains(SEPARATORS)
+        val words = if (isSeparated) {
+            query.split(SEPARATORS).map { it.trim() }.filter { it.isNotEmpty() }
+        } else {
+            query.split(WHITESPACE)
         }
-        val tokens = query.trim().split(Regex("\\s+"))
-        if (tokens.size == 1) return listOf(query)
+        if (words.size <= 1) return Segmentation(words.ifEmpty { listOf(query) }, 1)
+
+        val longestRun = if (isSeparated) 1 else MAX_NAME_WORDS
+        val phrases = words.indices.flatMap { start -> words.runsFrom(start, longestRun) }
+        val names = catalogueNames(phrases.map(::normalizeLabel).filter { it.isNotEmpty() }.toSet())
 
         val terms = mutableListOf<String>()
+        var knownCount = 0
         var i = 0
-        while (i < tokens.size) {
-            var matched = false
-            for (window in (1..minOf(MAX_WINDOW, tokens.size - i)).reversed()) {
-                val phrase = tokens.subList(i, i + window).joinToString(" ")
-                if (probeExists(phrase)) {
-                    terms.add(phrase)
-                    i += window
-                    matched = true
-                    break
-                }
-            }
-            if (!matched) {
-                terms.add(tokens[i])
-                i++
-            }
+        while (i < words.size) {
+            val name = words.runsFrom(i, longestRun).lastOrNull { normalizeLabel(it) in names }
+            if (name != null) knownCount++
+            val term = name ?: words[i]
+            terms += term
+            i += if (isSeparated) 1 else term.split(" ").size
         }
-        return terms.ifEmpty { listOf(query) }
+        return Segmentation(terms, if (knownCount >= 2) terms.size else 1)
     }
 
-    private fun probeExists(phrase: String): Boolean {
-        val normalized = slugify(phrase).replace("_", " ")
+    /** The phrases of 1 to [longest] words that start at [start], shortest first. */
+    private fun List<String>.runsFrom(start: Int, longest: Int): List<String> =
+        (start + 1..minOf(start + longest, size)).map { end -> subList(start, end).joinToString(" ") }
+
+    /**
+     * Which of these normalized [phrases] are the name, plural or alias of an ingredient or a
+     * recipe, in any language. Open Food Facts names do not count: a product called "Chicken Rice"
+     * must not turn two foods into one.
+     */
+    internal fun catalogueNames(phrases: Set<String>): Set<String> {
+        if (phrases.isEmpty()) return emptySet()
         return try {
             val response = esClient.search({ s ->
                 s.index(INDEX_NAME)
                  .query { q ->
-                     q.nested { n ->
-                         n.path("labels")
-                          .query { lq ->
-                              lq.term { t ->
-                                  t.field("labels.normalized.keyword")
-                                   .value(FieldValue.of(normalized))
-                              }
-                          }
-                          .scoreMode(ChildScoreMode.Max)
+                     q.bool { b ->
+                         b.filter { f -> f.terms { t -> t.field("product_type").terms { v -> v.value(CURATED_TYPES.map(FieldValue::of)) } } }
+                         b.filter { f ->
+                             f.nested { n ->
+                                 n.path("labels").query { lq ->
+                                     lq.terms { t ->
+                                         t.field("labels.normalized.keyword").terms { v -> v.value(phrases.map(FieldValue::of)) }
+                                     }
+                                 }
+                             }
+                         }
                      }
                  }
-                 .size(1)
+                 .source { src -> src.filter { f -> f.includes("labels") } }
+                 .size(MAX_NAMED_DOCUMENTS)
             }, SearchDoc::class.java)
-            (response.hits().total()?.value() ?: 0L) > 0L
+            response.hits().hits()
+                .flatMap { it.source()?.labels.orEmpty() }
+                .mapNotNull { label -> label.text?.let(::normalizeLabel) }
+                .filterTo(mutableSetOf()) { it in phrases }
         } catch (e: Exception) {
-            false
+            log.warn("Catalogue name lookup failed for {} phrases: {}", phrases.size, e.message)
+            emptySet()
         }
     }
 
@@ -569,10 +688,11 @@ class IngredientSearchService(
         if (doc.servingMode == "item" && unitLabels.isNotEmpty() && doc.portionG != null) {
             units += ServingUnit(unit = "item", labels = unitLabels, volumeMl = 0.0, grams = doc.portionG)
         }
-        val density = doc.densityGMl
+        // A cup weighs what the food weighs in the state its portion is measured in.
+        val density = doc.densityFor(doc.portionMeasuredState)
         if (density != null && !doc.servingUnitTypes.isNullOrEmpty()) {
             doc.servingUnitTypes.forEach { unit ->
-                val volume = UNIT_VOLUMES[unit] ?: return@forEach
+                val volume = doc.servingUnitVolumesMl?.get(unit) ?: return@forEach
                 units += ServingUnit(
                     unit = unit,
                     labels = UNIT_LABELS[unit] ?: listOf(LocalizedText("und", unit)),
@@ -610,7 +730,18 @@ class IngredientSearchService(
 
     companion object {
         private const val INDEX_NAME = "product_search"
-        private const val MAX_WINDOW = 4
+
+        /** Every language's analysed copy of the labels, each searched with its own analyzer. */
+        private const val ANALYZED_LABELS = "labels.analyzed.*"
+
+        private val SEPARATORS = Regex("[,;]+")
+        private val WHITESPACE = Regex("\\s+")
+
+        /** Longest run of words looked up as one name; the longest catalogue name has 8. */
+        private const val MAX_NAME_WORDS = 8
+
+        /** A label names one food, so this only bounds the answer to a very long query. */
+        private const val MAX_NAMED_DOCUMENTS = 200
 
         /**
          * The two source families [searchSingle] queries separately. Values are the `product_type`
@@ -630,21 +761,6 @@ class IngredientSearchService(
         private const val PRODUCT_SLOT_DIVISOR = 5
         private const val MIN_PRODUCT_SLOTS = 2
 
-        private val PLANT_GROUPS = setOf("vegetable", "cereal")
-
-        private val UNIT_VOLUMES: Map<String, Double> = mapOf(
-            "pinch"        to 0.3,
-            "teaspoon"     to 5.0,
-            "tablespoon"   to 15.0,
-            "cup"          to 240.0,
-            "handful"      to 60.0,
-            "small_handful" to 30.0,
-            "glass"        to 200.0,
-            "shot"         to 40.0,
-            "bowl"         to 400.0,
-            "scoop"        to 30.0,
-        )
-
         private val UNIT_LABELS: Map<String, List<LocalizedText>> = mapOf(
             "pinch"         to listOf(LocalizedText("fr", "pincée"), LocalizedText("en", "pinch")),
             "teaspoon"      to listOf(LocalizedText("fr", "c.à.c."), LocalizedText("en", "tsp")),
@@ -652,6 +768,7 @@ class IngredientSearchService(
             "cup"           to listOf(LocalizedText("fr", "tasse"), LocalizedText("en", "cup")),
             "handful"       to listOf(LocalizedText("fr", "poignée"), LocalizedText("en", "handful")),
             "small_handful" to listOf(LocalizedText("fr", "petite poignée"), LocalizedText("en", "small handful")),
+            "leaf_handful"  to listOf(LocalizedText("fr", "poignée de feuilles"), LocalizedText("en", "handful of leaves")),
             "glass"         to listOf(LocalizedText("fr", "verre"), LocalizedText("en", "glass")),
             "shot"          to listOf(LocalizedText("fr", "dose"), LocalizedText("en", "shot")),
             "bowl"          to listOf(LocalizedText("fr", "bol"), LocalizedText("en", "bowl")),

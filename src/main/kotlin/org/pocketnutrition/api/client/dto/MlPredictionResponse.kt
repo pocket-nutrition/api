@@ -42,5 +42,6 @@ data class MlNutritionalResult(
     val vitamin_b6_mg: Double?,
     val vitamin_b12_ug: Double?,
     val niacin_mg: Double?,
+    val alcohol_g: Double? = null,
     val confidence: Double,
 )

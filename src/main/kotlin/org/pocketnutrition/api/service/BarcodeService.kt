@@ -16,13 +16,12 @@ class BarcodeService(private val ingredientSearchService: IngredientSearchServic
     fun findByBarcode(barcode: String, lang: String?): IngredientSuggestionWithNutrition? {
         val doc = ingredientSearchService.lookupDocument("off:$barcode") ?: return null
         val suggestion = ingredientSearchService.toSuggestion(doc, lang) ?: return null
-        val hasData = doc.energyKcal != null || doc.proteinG != null
         val request = FoodItemRequest(
             name = suggestion.label, quantity = 100.0, unit = "g", cookingMethod = "raw", measuredState = "raw",
         )
         val nutrition = doc.toOffCachedResult(barcode, suggestion.label)
             .toResponse(request, effectiveWeightG = 100.0)
-            .copy(available = hasData)
+            .copy(available = doc.hasCoreNutrition(), alcoholVolPct = suggestion.alcoholVolPct)
         return suggestion.toResponse(nutrition)
     }
 }

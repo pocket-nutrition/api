@@ -2,7 +2,7 @@ package org.pocketnutrition.api.dto
 
 import io.swagger.v3.oas.annotations.media.Schema
 
-@Schema(description = "An anonymous confidence vote on one ingredient↔source mapping association")
+@Schema(description = "A confidence vote on one ingredient↔source mapping association")
 data class MappingVoteRequest(
     @Schema(description = "Source database", example = "ciqual")
     val source: String,
